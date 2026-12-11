@@ -29,6 +29,13 @@ anyone could read or overwrite if they knew or guessed it. The
 Flutter app now uses the account's user_id (not the device id) once
 signed in, and sends the token back as `Authorization: Bearer
 <token>` on every request that touches personal data.
+
+EMAIL VERIFICATION + PASSWORD RESET: new accounts must confirm a
+6-digit emailed code (POST /verify_email/request + /verify_email/confirm)
+before /signin will issue a token; until then /signin answers 403
+{"needs_verification": true}. /reset_password requires a valid,
+unexpired, single-use code for purpose "reset". Codes live in
+email_verification.py; see its docstring for SMTP / AUTH_DEV_MODE setup.
 """
 
 import os
@@ -49,6 +56,7 @@ from auth_utils import (
     invalidate_session,
     issue_session,
 )
+import email_verification as ev
 
 APP_DEPLOYMENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_deployment")
 
@@ -109,6 +117,14 @@ def _init_accounts_table() -> None:
     existing_cols = [row[1] for row in conn.execute("PRAGMA table_info(accounts)")]
     if "user_id" not in existing_cols:
         conn.execute("ALTER TABLE accounts ADD COLUMN user_id TEXT")
+    if "email_verified" not in existing_cols:
+        # Accounts that existed before email verification was added are
+        # grandfathered in as verified, so nobody already using the app
+        # gets locked out. Only accounts created from now on start at 0.
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
+        )
+        conn.execute("UPDATE accounts SET email_verified = 1")
 
     # Backfill any pre-existing accounts that don't have a user_id yet.
     rows = conn.execute(
@@ -143,9 +159,11 @@ def _client_key() -> str:
 
 @app.route("/signup", methods=["POST", "OPTIONS"])
 def signup():
-    """Creates a new account and an initial session.
+    """Creates a new, UNVERIFIED account. No session is issued here: the
+    app next calls /verify_email/request (purpose "signup") and gets its
+    first token from /verify_email/confirm.
     Body: {name, email, password}.
-    Returns: {name, user_id, token, expires_at}."""
+    Returns: {name, user_id, needs_verification: true}."""
     if request.method == "OPTIONS":
         return "", 204
 
@@ -162,30 +180,44 @@ def signup():
     if not name or not email or not password:
         return jsonify({"detail": "Name, email, and password are all required."}), 422
 
+    if "@" not in email:
+        return jsonify({"detail": "Please enter a valid email address."}), 422
+
     if len(password) < 6:
         return jsonify({"detail": "Password must be at least 6 characters."}), 422
 
     conn = get_db()
     try:
         existing = conn.execute(
-            "SELECT 1 FROM accounts WHERE email = ?", (email,)
+            "SELECT user_id, email_verified FROM accounts WHERE email = ?", (email,)
         ).fetchone()
-        if existing:
+        if existing and existing[1]:
             return jsonify({
                 "detail": "An account with this email already exists. Try signing in instead."
             }), 409
 
-        user_id = secrets.token_hex(16)
-        conn.execute(
-            "INSERT INTO accounts (email, password_hash, name, user_id) VALUES (?, ?, ?, ?)",
-            (email, generate_password_hash(password), name, user_id),
-        )
+        if existing:
+            # Never verified: nobody proved they own this address, so the
+            # row holds no data and grants no access. Let the new sign-up
+            # replace its name/password -- otherwise anyone could squat
+            # an email address by signing up with it first.
+            user_id = existing[0]
+            conn.execute(
+                "UPDATE accounts SET password_hash = ?, name = ? WHERE email = ?",
+                (generate_password_hash(password), name, email),
+            )
+        else:
+            user_id = secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO accounts (email, password_hash, name, user_id, email_verified) "
+                "VALUES (?, ?, ?, ?, 0)",
+                (email, generate_password_hash(password), name, user_id),
+            )
         conn.commit()
     finally:
         conn.close()
 
-    token, expires_at = issue_session(user_id)
-    return jsonify({"name": name, "user_id": user_id, "token": token, "expires_at": expires_at})
+    return jsonify({"name": name, "user_id": user_id, "needs_verification": True})
 
 
 @app.route("/signin", methods=["POST", "OPTIONS"])
@@ -209,7 +241,8 @@ def signin():
     conn = get_db()
     try:
         row = conn.execute(
-            "SELECT password_hash, name, user_id FROM accounts WHERE email = ?", (email,)
+            "SELECT password_hash, name, user_id, email_verified FROM accounts WHERE email = ?",
+            (email,),
         ).fetchone()
     finally:
         conn.close()
@@ -219,11 +252,20 @@ def signin():
         # lets an attacker enumerate which emails have accounts.
         return jsonify({"detail": "Incorrect email or password."}), 401
 
-    password_hash, name, user_id = row
+    password_hash, name, user_id, email_verified = row
     if not check_password_hash(password_hash, password):
         return jsonify({"detail": "Incorrect email or password."}), 401
 
     clear_rate_limit(rate_key)
+
+    # Only reached with the correct password, so this doesn't reveal
+    # anything to someone who doesn't already know it.
+    if not email_verified:
+        return jsonify({
+            "detail": "Please verify your email first. We'll send you a 6-digit code.",
+            "needs_verification": True,
+        }), 403
+
     token, expires_at = issue_session(user_id)
     return jsonify({"name": name, "user_id": user_id, "token": token, "expires_at": expires_at})
 
@@ -241,28 +283,150 @@ def logout():
     return jsonify({"status": "ok"})
 
 
-@app.route("/reset_password", methods=["POST", "OPTIONS"])
-def reset_password():
-    """Resets a password for an existing account. Body: {email, new_password}.
-    Always returns the same generic {"status": "ok"} whether or not the
-    email exists, so this can't be used to check which emails are
-    registered. Known limitation: with no email-verification step,
-    this can't confirm the caller owns the account -- it's rate
-    limited instead. A real fix needs an emailed one-time code/link."""
+def _parse_purpose(data: dict) -> str | None:
+    purpose = (data.get("purpose") or "").strip().lower()
+    return purpose if purpose in ev.PURPOSES else None
+
+
+@app.route("/verify_email/request", methods=["POST", "OPTIONS"])
+def verify_email_request():
+    """Emails a 6-digit code. Body: {email, purpose: "signup"|"reset"}.
+    A code is only created when it makes sense (purpose "signup": the
+    account exists and is unverified; "reset": the account exists), but
+    the response is the same generic {"status": "ok"} either way, so this
+    can't be used to find out which emails are registered.
+    In AUTH_DEV_MODE (local dev only, no SMTP) the response also carries
+    {"dev_code": "123456"}."""
     if request.method == "OPTIONS":
         return "", 204
 
     data = request.get_json(silent=True) or {}
     email = normalize_email(data.get("email") or "")
-    new_password = data.get("new_password") or ""
+    purpose = _parse_purpose(data)
+    if not email or "@" not in email or purpose is None:
+        return jsonify({"detail": "A valid email and purpose are required."}), 422
 
     try:
-        check_rate_limit(f"reset:{_client_key()}:{email}", max_attempts=5, window_seconds=900)
+        # Per-IP cap stops one client spraying codes at many inboxes;
+        # per-email cap stops one inbox being flooded. The app shows a
+        # 60s resend cooldown, so 5 per 15 minutes is generous.
+        check_rate_limit(f"vreq-ip:{_client_key()}", max_attempts=20, window_seconds=3600)
+        check_rate_limit(f"vreq:{purpose}:{email}", max_attempts=5, window_seconds=900)
     except RateLimitError as e:
         return jsonify({"detail": e.detail}), 429
 
+    if not ev.can_send():
+        app.logger.error("verify_email/request: no SMTP_HOST and AUTH_DEV_MODE is off")
+        return jsonify({
+            "detail": "We can't send emails right now. Please try again later."
+        }), 503
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT email_verified FROM accounts WHERE email = ?", (email,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    should_send = row is not None and (purpose == "reset" or not row[0])
+    response = {"status": "ok"}
+    if should_send:
+        code = ev.create_code(email, purpose)
+        try:
+            dev_code = ev.send_code(email, purpose, code)
+        except (ev.EmailSendError, ev.EmailNotConfiguredError):
+            ev.delete_code(email, purpose)
+            return jsonify({
+                "detail": "We couldn't send the email. Please try again in a few minutes."
+            }), 502
+        if dev_code is not None:
+            response["dev_code"] = dev_code
+
+    return jsonify(response)
+
+
+@app.route("/verify_email/confirm", methods=["POST", "OPTIONS"])
+def verify_email_confirm():
+    """Checks a code. Body: {email, purpose, code}.
+    purpose "signup": consumes the code, marks the email verified and
+    returns the account's first session: {name, user_id, token, expires_at}.
+    purpose "reset": only checks the code (it is consumed later by
+    /reset_password) and returns {"status": "ok"}."""
+    if request.method == "OPTIONS":
+        return "", 204
+
+    data = request.get_json(silent=True) or {}
+    email = normalize_email(data.get("email") or "")
+    purpose = _parse_purpose(data)
+    code = str(data.get("code") or "")
+    if not email or purpose is None or not code:
+        return jsonify({"detail": "Email, purpose, and code are required."}), 422
+
+    try:
+        check_rate_limit(f"vconf-ip:{_client_key()}", max_attempts=30, window_seconds=900)
+    except RateLimitError as e:
+        return jsonify({"detail": e.detail}), 429
+
+    invalid = jsonify({
+        "detail": "That code is invalid or has expired. Please request a new one."
+    }), 400
+
+    if purpose == "reset":
+        if not ev.check_code(email, "reset", code, consume=False):
+            return invalid
+        return jsonify({"status": "ok"})
+
+    if not ev.check_code(email, "signup", code, consume=True):
+        return invalid
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT name, user_id FROM accounts WHERE email = ?", (email,)
+        ).fetchone()
+        if row is None:
+            return invalid
+        conn.execute("UPDATE accounts SET email_verified = 1 WHERE email = ?", (email,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    name, user_id = row
+    token, expires_at = issue_session(user_id)
+    return jsonify({"name": name, "user_id": user_id, "token": token, "expires_at": expires_at})
+
+
+@app.route("/reset_password", methods=["POST", "OPTIONS"])
+def reset_password():
+    """Sets a new password, but only with a valid emailed code.
+    Body: {email, code, new_password}. Get the code first from
+    /verify_email/request with purpose "reset". The code is single use.
+    On success every existing session for the account is signed out, and
+    the email counts as verified (the code proved mailbox ownership)."""
+    if request.method == "OPTIONS":
+        return "", 204
+
+    data = request.get_json(silent=True) or {}
+    email = normalize_email(data.get("email") or "")
+    code = str(data.get("code") or "")
+    new_password = data.get("new_password") or ""
+
+    try:
+        check_rate_limit(f"reset:{_client_key()}:{email}", max_attempts=10, window_seconds=900)
+    except RateLimitError as e:
+        return jsonify({"detail": e.detail}), 429
+
+    if not email or not code:
+        return jsonify({"detail": "Email and the 6-digit code are required."}), 422
+
     if not new_password or len(new_password) < 6:
         return jsonify({"detail": "Password must be at least 6 characters."}), 422
+
+    if not ev.check_code(email, "reset", code, consume=True):
+        return jsonify({
+            "detail": "That code is invalid or has expired. Please request a new one."
+        }), 400
 
     conn = get_db()
     try:
@@ -271,17 +435,20 @@ def reset_password():
         ).fetchone()
         if row is not None:
             conn.execute(
-                "UPDATE accounts SET password_hash = ? WHERE email = ?",
+                "UPDATE accounts SET password_hash = ?, email_verified = 1 WHERE email = ?",
                 (generate_password_hash(new_password), email),
             )
             conn.commit()
     finally:
         conn.close()
 
-    if row is not None:
-        # Force every existing session for this account to re-authenticate.
-        invalidate_all_sessions_for_account(row[0])
+    if row is None:
+        return jsonify({
+            "detail": "That code is invalid or has expired. Please request a new one."
+        }), 400
 
+    # Force every existing session for this account to re-authenticate.
+    invalidate_all_sessions_for_account(row[0])
     return jsonify({"status": "ok"})
 
 
