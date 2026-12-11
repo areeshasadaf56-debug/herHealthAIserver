@@ -48,7 +48,7 @@ actually supports — the app was running the wrong model the whole time.
 - `app_deployment/pcos_app_scaler.joblib` — matching StandardScaler
 - `app_deployment/model_metadata.json` — `"model_name": "NaiveBayes"`,
   `"calibrated": true`, same 22-feature order and encodings as before (so
-  `main_flask.py` / `app_backend/main.py` need **zero code changes** —
+  `main_flask.py` needs **zero code changes** —
   they just read whatever `model_name` is in the metadata)
 
 ## How to deploy

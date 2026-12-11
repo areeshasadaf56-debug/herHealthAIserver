@@ -29,9 +29,9 @@ Write-Host "==> Installing dependencies..." -ForegroundColor Cyan
 if (Test-Path ".\requirements.txt") {
     python -m pip install -r requirements.txt
 } else {
-    python -m pip install fastapi uvicorn pydantic
+    python -m pip install flask joblib numpy scikit-learn groq
 }
 
 # 4. Start the server
-Write-Host "==> Starting server on http://0.0.0.0:8000 ..." -ForegroundColor Cyan
-uvicorn app_backend.main:app --host 0.0.0.0 --port 8000 --reload
+Write-Host "==> Starting server on http://0.0.0.0:8080 ..." -ForegroundColor Cyan
+python main_flask.py

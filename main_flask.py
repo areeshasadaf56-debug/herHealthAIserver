@@ -4,9 +4,8 @@ main_flask.py
 Flask backend that serves the app-matched PCOS model
 (app_deployment/pcos_app_model.joblib) to the Flutter app.
 
-Same behavior as the original FastAPI main.py, but written directly in
-Flask (native WSGI) so it runs reliably on PythonAnywhere's free tier
-without needing an ASGI-to-WSGI bridge.
+Written directly in Flask (native WSGI) so it runs reliably on
+PythonAnywhere's free tier without needing an ASGI-to-WSGI bridge.
 
 Exposes a single POST endpoint /predict that accepts the 22 form
 fields (raw, human-readable values), applies the same scaling used
@@ -18,8 +17,8 @@ diary + AI check-in feature):
     - chat_bp: /chat AI check-in endpoint
 
 Both live as flat files in this same folder (health_profile_api.py,
-chat_api.py) -- there's no app_backend/ package in this project, so
-they're imported directly by filename, not as a package.
+chat_api.py) and are imported directly by filename. This Flask app is
+the only backend: the old FastAPI copy (app_backend/) was removed.
 
 ACCOUNTS + SESSIONS: signup/signin now issue a real session token
 (see auth_utils.py) tied to a per-account `user_id` -- previously
@@ -102,7 +101,8 @@ app.register_blueprint(chat_bp)
 # Storing accounts here (instead of only on the phone) means a user's
 # account survives reinstalling the app, switching phones, etc. -- the
 # app itself only keeps a "remember me" flag locally for convenience.
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "accounts.db")
+# DB_DIR lets tests point every database at a temp folder; unset in production.
+DB_PATH = os.path.join(os.environ.get("DB_DIR") or os.path.dirname(os.path.abspath(__file__)), "accounts.db")
 
 
 def _init_accounts_table() -> None:

@@ -46,7 +46,8 @@ from email.message import EmailMessage
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "accounts.db")
+# DB_DIR lets tests point every database at a temp folder; unset in production.
+DB_PATH = os.path.join(os.environ.get("DB_DIR") or os.path.dirname(os.path.abspath(__file__)), "accounts.db")
 
 CODE_TTL_MINUTES = 10
 MAX_WRONG_ATTEMPTS = 5
