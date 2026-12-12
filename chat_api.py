@@ -82,7 +82,8 @@ chat_bp = Blueprint("chat", __name__)
 # models whose "supported_features" list includes "tools", and swap the
 # name below -- llama-3.3-70b-versatile (used originally) is no longer
 # available on this account as of writing.
-MODEL_NAME = "openai/gpt-oss-120b"
+# GROQ_MODEL (optional env var) swaps the model without a code change.
+MODEL_NAME = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-120b"
 
 _client = None
 

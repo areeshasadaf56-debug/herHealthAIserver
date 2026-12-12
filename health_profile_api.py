@@ -40,8 +40,10 @@ from flask import Blueprint, request, jsonify, g
 
 from auth_utils import require_auth
 
+# DB_DIR lets tests point every database at a temp folder; unset in production.
 DB_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "app_deployment", "health_profiles.db"
+    os.environ.get("DB_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_deployment"),
+    "health_profiles.db",
 )
 
 MAX_PROFILE_BYTES = 300_000  # ~300 KB -- generous for the diary/profile JSON blob

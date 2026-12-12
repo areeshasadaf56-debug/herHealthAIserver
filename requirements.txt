@@ -1,4 +1,4 @@
-# --- Serving (required for the deployed Flask API to run) ---
+# --- Serving (everything the deployed Flask API needs) ---
 flask>=3.0.0
 joblib>=1.3.0
 numpy>=1.24.0
@@ -10,11 +10,9 @@ groq>=0.11.0
 pypdf>=4.0.0
 python-docx>=1.1.0
 
-# --- Model training only (needed if you re-run the training
-# notebook/script, NOT needed to serve /predict on PythonAnywhere) ---
-pandas>=2.0.0
-openpyxl>=3.1.0
-matplotlib>=3.7.0
-seaborn>=0.12.0
-xgboost>=2.0.0
-imbalanced-learn>=0.11.0
+# --- Only used by the Procfile (Heroku/Render-style hosts). PythonAnywhere
+# serves the app through its own WSGI file and ignores this. ---
+gunicorn>=22.0.0
+
+# Model training dependencies live in requirements-train.txt.
+# Test dependencies live in requirements-dev.txt.

@@ -1,1 +1,1 @@
-﻿web: uvicorn app_backend.main:app --host 0.0.0.0 --port $PORT
+web: gunicorn main_flask:app --bind 0.0.0.0:$PORT
