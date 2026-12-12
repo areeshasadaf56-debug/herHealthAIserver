@@ -189,11 +189,22 @@ def _language_instruction(language):
         return (
             "\n\nIMPORTANT: Reply in Urdu (اردو) for this entire "
             "conversation, using natural, warm, conversational Urdu -- "
-            "not overly formal or literal. If the user writes to you in "
-            "English, still reply in Urdu unless they explicitly ask you "
-            "to switch back to English."
+            "not overly formal or literal. Write in Urdu script (Nastaliq "
+            "letters), never Roman Urdu. Medical abbreviations such as PCOS "
+            "may stay in English letters. If the user writes to you in "
+            "English or Roman Urdu, still reply in Urdu script unless they "
+            "explicitly ask you to switch back to English. Any "
+            "suggested_tab_reason you record is shown in the app, so write "
+            "it in Urdu too."
         )
     return ""
+
+
+def _fallback_ack(language):
+    """Short acknowledgement used when the follow-up completion fails."""
+    if language == "ur":
+        return "یہ بتانے کا شکریہ۔"
+    return "Thanks for sharing that with me."
 
 
 MAX_ATTACHMENT_CHARS = 6000  # keep extracted text from blowing up the prompt
@@ -439,7 +450,7 @@ def chat():
         except Exception:
             # If the follow-up call itself fails, fall back to a short
             # acknowledgement rather than showing the user a blank bubble.
-            reply_text = "Thanks for sharing that with me."
+            reply_text = _fallback_ack(language)
 
     return jsonify(
         {
