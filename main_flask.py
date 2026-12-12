@@ -36,6 +36,11 @@ before /signin will issue a token; until then /signin answers 403
 {"needs_verification": true}. /reset_password requires a valid,
 unexpired, single-use code for purpose "reset". Codes live in
 email_verification.py; see its docstring for SMTP / AUTH_DEV_MODE setup.
+
+ACCOUNT DELETION: DELETE /account (Bearer token required) permanently
+removes the signed-in account and everything tied to it: the health
+profile, every session token, pending verification/reset codes, and the
+accounts row. Required by Google Play's account deletion policy.
 """
 
 import os
@@ -44,9 +49,9 @@ import secrets
 import sqlite3
 import joblib
 import numpy as np
-from flask import Flask, request, jsonify
+from flask import Flask, g, request, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
-from health_profile_api import health_profile_bp
+from health_profile_api import health_profile_bp, delete_profile_for_user
 from chat_api import chat_bp
 from auth_utils import (
     RateLimitError,
@@ -55,6 +60,7 @@ from auth_utils import (
     invalidate_all_sessions_for_account,
     invalidate_session,
     issue_session,
+    require_auth,
 )
 import email_verification as ev
 
@@ -450,6 +456,64 @@ def reset_password():
     # Force every existing session for this account to re-authenticate.
     invalidate_all_sessions_for_account(row[0])
     return jsonify({"status": "ok"})
+
+
+@app.route("/account", methods=["DELETE", "OPTIONS"])
+@require_auth
+def delete_account():
+    """Permanently deletes the signed-in account and all of its data.
+    The account is taken from the session token, never from the request,
+    so a caller can only ever delete their own account.
+
+    Removes: the synced health profile (health_profiles.db), every
+    session for the account (so all devices are signed out), any pending
+    verification / reset codes for its email, and the accounts row.
+    The /chat endpoint stores nothing server-side, so there is nothing
+    to remove there.
+
+    Returns {"status": "deleted"} on success, 401 if the token is
+    missing or expired (handled by require_auth)."""
+    if request.method == "OPTIONS":
+        return "", 204
+
+    user_id = g.current_user_id
+
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT email FROM accounts WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    email = row[0] if row else None
+
+    try:
+        # Profile first: it lives in a separate database file, so it
+        # can't share the transaction below. If anything later fails the
+        # account still exists and the app can simply retry -- every
+        # step here is safe to repeat.
+        delete_profile_for_user(user_id)
+
+        conn = get_db()
+        try:
+            with conn:  # one transaction: all of these go, or none do
+                if email is not None:
+                    conn.execute(
+                        "DELETE FROM verification_codes WHERE email = ?", (email,)
+                    )
+                conn.execute(
+                    "DELETE FROM sessions WHERE account_user_id = ?", (user_id,)
+                )
+                conn.execute("DELETE FROM accounts WHERE user_id = ?", (user_id,))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        app.logger.exception("delete_account failed")
+        return jsonify({
+            "detail": "We couldn't delete your account right now. Please try again."
+        }), 500
+
+    return jsonify({"status": "deleted"})
 
 
 @app.after_request

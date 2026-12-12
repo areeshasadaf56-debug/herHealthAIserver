@@ -174,8 +174,17 @@ def delete_profile(user_id):
     if forbidden:
         return forbidden
 
-    conn = _get_connection()
-    conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
+    delete_profile_for_user(user_id)
     return jsonify({"status": "deleted", "user_id": user_id})
+
+
+def delete_profile_for_user(user_id: str) -> None:
+    """Removes a user's stored profile, if any. Shared by
+    DELETE /profile/<user_id> and DELETE /account (main_flask.py).
+    No auth check here: callers must have checked ownership first."""
+    conn = _get_connection()
+    try:
+        conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
