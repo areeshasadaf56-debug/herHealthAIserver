@@ -52,6 +52,7 @@ from flask import Flask, g, request, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from health_profile_api import health_profile_bp, delete_profile_for_user
 from chat_api import chat_bp
+from insights_api import insights_bp
 from auth_utils import (
     RateLimitError,
     check_rate_limit,
@@ -96,6 +97,7 @@ app = Flask(__name__)
 # folder for these imports to succeed.
 app.register_blueprint(health_profile_bp)
 app.register_blueprint(chat_bp)
+app.register_blueprint(insights_bp)
 
 # ---- Simple on-server accounts store (SQLite) ----
 # Storing accounts here (instead of only on the phone) means a user's

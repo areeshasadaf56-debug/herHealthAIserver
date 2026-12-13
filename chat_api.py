@@ -51,6 +51,7 @@ Wire into main_flask.py with:
 
 import os
 import io
+import logging
 import json
 import base64
 from flask import Blueprint, request, jsonify
@@ -370,8 +371,11 @@ def chat():
             tools=[INSIGHTS_TOOL],
             messages=messages,
         )
-    except Exception as e:
-        return jsonify({"detail": f"AI service error: {e}"}), 502
+    except Exception:
+        # Log the real error for the server owner; never send library or
+        # network internals (which can include account details) to the app.
+        logging.getLogger(__name__).exception("chat: AI call failed")
+        return jsonify({"detail": "AI service error: Saheli couldn't reply just now. Please try again in a moment."}), 502
 
     choice = response.choices[0]
     reply_text = choice.message.content or ""
