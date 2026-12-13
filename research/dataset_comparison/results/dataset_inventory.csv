@@ -1,0 +1,13 @@
+experiment,dataset,kind,features,rows,n_features,pcos_share
+1a,Kerala clinical (India),real,all 41 columns (labs + ultrasound),540,41,0.328
+1b,Kerala clinical (India),real,11 self-reported symptoms,540,11,0.328
+2,India self-report survey,real,13 self-reported answers,464,13,0.218
+3a,Pakistan case-control,real,"9 history/symptom fields, no labs or ultrasound",240,9,0.667
+3b,Pakistan case-control,real (leaky),+ FSH/LH abnormal flags,240,11,0.667
+3c,Pakistan case-control,real (leaky),+ FSH/LH flags + ovarian cyst count,240,12,0.667
+M1,MERGED Kerala + India + Pakistan,real,"4 shared: age, BMI, irregular cycle, hirsutism",1244,4,0.352
+M2,MERGED Kerala + India + Pakistan,real,11 symptoms (missing filled + flagged),1244,11,0.352
+M3,MERGED Kerala + India,real,11 self-reported symptoms,1004,11,0.277
+S1,"Synthetic rule-labelled (Kaggle, 1000)",SYNTHETIC,5 columns,1000,5,0.199
+S2,"Synthetic clinical (Kaggle, 468)",SYNTHETIC,51 columns,468,51,0.444
+S3,"Augmented Kerala (Kaggle, 2000)",AUGMENTED copy of 1a,41 columns,2000,41,0.304
