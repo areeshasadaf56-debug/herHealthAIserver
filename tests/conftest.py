@@ -30,7 +30,9 @@ def _clean_state():
     """Empty every table and forget rate-limit counters between tests."""
     conn = sqlite3.connect(os.path.join(_DB_DIR, "accounts.db"))
     with conn:
-        for table in ("accounts", "sessions", "verification_codes"):
+        for table in (
+            "accounts", "sessions", "verification_codes", "premium", "chat_usage"
+        ):
             conn.execute(f"DELETE FROM {table}")
     conn.close()
     conn = sqlite3.connect(os.path.join(_DB_DIR, "health_profiles.db"))

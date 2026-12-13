@@ -57,7 +57,10 @@ import base64
 from flask import Blueprint, request, jsonify
 from groq import Groq
 
+from flask import g
+
 from auth_utils import require_auth
+import premium
 
 # Optional extraction libraries for document attachments. Guarded so
 # the whole /chat endpoint doesn't 500 if these haven't been installed
@@ -354,6 +357,11 @@ def chat():
     if not user_message and not attachment_note:
         return jsonify({"detail": "message is required"}), 422
 
+    # Free accounts get a few replies a day; Premium is unlimited. A
+    # message that sounds like a crisis always goes through.
+    if not premium.chat_allowed(g.current_user_id, user_message):
+        return premium.chat_limit_response()
+
     try:
         client = _get_client()
     except RuntimeError as e:
@@ -387,6 +395,8 @@ def chat():
         # network internals (which can include account details) to the app.
         logging.getLogger(__name__).exception("chat: AI call failed")
         return jsonify({"detail": "AI service error: Saheli couldn't reply just now. Please try again in a moment."}), 502
+
+    premium.record_chat(g.current_user_id)
 
     choice = response.choices[0]
     reply_text = choice.message.content or ""
