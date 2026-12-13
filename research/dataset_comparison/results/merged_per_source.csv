@@ -1,0 +1,5 @@
+model,source,accuracy,sensitivity,specificity,precision,f1,roc_auc
+RandomForest,India survey,0.8297,0.4733,0.9289,0.6500,0.5474,0.8100
+RandomForest,Kerala,0.8144,0.6079,0.9152,0.7775,0.6823,0.8696
+RandomForest,Pakistan,0.9417,0.9700,0.8850,0.9441,0.9568,0.9802
+RandomForest,ALL (merged),0.8447,0.7091,0.9184,0.8253,0.7628,0.8967
