@@ -7,7 +7,8 @@ the app found in her own logs, written warmly in English or Urdu.
 PRIVACY: the app works out the patterns on the phone and sends only a
 small numeric/label summary (cycle lengths, which symptoms cluster in
 which phase, mood counts). No diary text, chat history, name or email is
-sent, and nothing is stored here. Requires a valid session like /chat.
+sent, and nothing is stored here. Requires a valid session like /chat,
+and Premium (402 with code "premium_required" otherwise).
 
 The model never diagnoses. It may set see_doctor=true with a short
 reason when the summary shows something commonly worth a check-up
@@ -20,6 +21,7 @@ import logging
 from flask import Blueprint, jsonify, request
 
 from auth_utils import require_auth
+from premium import require_premium
 import chat_api
 
 insights_bp = Blueprint("insights", __name__)
@@ -85,6 +87,7 @@ def _parse(content):
 
 @insights_bp.route("/insights", methods=["POST", "OPTIONS"])
 @require_auth
+@require_premium
 def insights():
     """
     Body: {

@@ -32,18 +32,29 @@ def _fake(monkeypatch, content=None, raises=False):
     return calls
 
 
+@pytest.fixture
+def premium_user(make_user, client):
+    def _make():
+        user = make_user()
+        r = client.post("/premium/demo", json={"enabled": True}, headers=bearer(user["token"]))
+        assert r.status_code == 200 and r.get_json()["premium"] is True
+        return user
+
+    return _make
+
+
 def test_requires_auth(client):
     assert client.post("/insights", json={"summary": SUMMARY}).status_code == 401
 
 
-def test_requires_summary(make_user, client, monkeypatch):
+def test_requires_summary(premium_user, client, monkeypatch):
     _fake(monkeypatch, "{}")
-    user = make_user()
+    user = premium_user()
     r = client.post("/insights", json={}, headers=bearer(user["token"]))
     assert r.status_code == 422
 
 
-def test_returns_cleaned_insights(make_user, client, monkeypatch):
+def test_returns_cleaned_insights(premium_user, client, monkeypatch):
     reply = {
         "headline": "Your headaches follow a rhythm",
         "insights": [
@@ -54,7 +65,7 @@ def test_returns_cleaned_insights(make_user, client, monkeypatch):
         "see_doctor_reason": "One cycle was 40 days.",
     }
     calls = _fake(monkeypatch, "```json\n" + json.dumps(reply) + "\n```")
-    user = make_user()
+    user = premium_user()
     r = client.post(
         "/insights", json={"summary": SUMMARY, "language": "ur"}, headers=bearer(user["token"])
     )
@@ -66,17 +77,17 @@ def test_returns_cleaned_insights(make_user, client, monkeypatch):
     assert "Headache" in calls[0]["messages"][1]["content"]
 
 
-def test_upstream_error_is_not_leaked(make_user, client, monkeypatch):
+def test_upstream_error_is_not_leaked(premium_user, client, monkeypatch):
     _fake(monkeypatch, raises=True)
-    user = make_user()
+    user = premium_user()
     r = client.post("/insights", json={"summary": SUMMARY}, headers=bearer(user["token"]))
     assert r.status_code == 502
     assert "secret" not in r.get_json()["detail"]
 
 
-def test_unusable_reply_is_502(make_user, client, monkeypatch):
+def test_unusable_reply_is_502(premium_user, client, monkeypatch):
     _fake(monkeypatch, "sorry, no json")
-    user = make_user()
+    user = premium_user()
     r = client.post("/insights", json={"summary": SUMMARY}, headers=bearer(user["token"]))
     assert r.status_code == 502
 

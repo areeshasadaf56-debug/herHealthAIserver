@@ -53,6 +53,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from health_profile_api import health_profile_bp, delete_profile_for_user
 from chat_api import chat_bp
 from insights_api import insights_bp
+from premium import premium_bp, delete_user as delete_premium_for_user
 from auth_utils import (
     RateLimitError,
     check_rate_limit,
@@ -98,6 +99,7 @@ app = Flask(__name__)
 app.register_blueprint(health_profile_bp)
 app.register_blueprint(chat_bp)
 app.register_blueprint(insights_bp)
+app.register_blueprint(premium_bp)
 
 # ---- Simple on-server accounts store (SQLite) ----
 # Storing accounts here (instead of only on the phone) means a user's
@@ -495,6 +497,7 @@ def delete_account():
         # account still exists and the app can simply retry -- every
         # step here is safe to repeat.
         delete_profile_for_user(user_id)
+        delete_premium_for_user(user_id)
 
         conn = get_db()
         try:
