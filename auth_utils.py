@@ -23,6 +23,7 @@ known limitation if you ever move to multiple workers/instances (the
 real fix there is Redis-backed rate limiting).
 """
 
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -67,6 +68,16 @@ _init_sessions_table()
 # ---------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------
+#
+# Only a SHA-256 hash of each token is stored, so a leaked or copied
+# accounts.db can't be used to sign in as anyone. The app still holds
+# the real token. Rows written before this change hold the raw token;
+# verify_token() accepts those too, so nobody is signed out by the
+# upgrade, and they expire on their own within SESSION_TTL_DAYS.
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 
 def issue_session(account_user_id: str) -> tuple[str, str]:
     """Creates and stores a new session token. Returns (token, expires_at_iso)."""
@@ -78,7 +89,7 @@ def issue_session(account_user_id: str) -> tuple[str, str]:
     conn = _get_connection()
     conn.execute(
         "INSERT INTO sessions (token, account_user_id, expires_at) VALUES (?, ?, ?)",
-        (token, account_user_id, expires_at_iso),
+        (_hash_token(token), account_user_id, expires_at_iso),
     )
     # Opportunistic cleanup -- piggybacks on every login instead of
     # needing a separate cron job for an app this size.
@@ -91,10 +102,13 @@ def issue_session(account_user_id: str) -> tuple[str, str]:
 def verify_token(token: str) -> str | None:
     """Returns the account_user_id for a valid, unexpired token, or
     None if the token is missing/expired."""
+    if not token:
+        return None
     conn = _get_connection()
     row = conn.execute(
-        "SELECT account_user_id FROM sessions WHERE token = ? AND expires_at > datetime('now')",
-        (token,),
+        "SELECT account_user_id FROM sessions "
+        "WHERE token IN (?, ?) AND expires_at > datetime('now')",
+        (_hash_token(token), token),
     ).fetchone()
     conn.close()
     return row["account_user_id"] if row else None
@@ -102,7 +116,7 @@ def verify_token(token: str) -> str | None:
 
 def invalidate_session(token: str) -> None:
     conn = _get_connection()
-    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.execute("DELETE FROM sessions WHERE token IN (?, ?)", (_hash_token(token), token))
     conn.commit()
     conn.close()
 
@@ -154,16 +168,49 @@ class RateLimitError(Exception):
 
 
 _attempts: dict[str, deque] = defaultdict(deque)
+_MAX_TRACKED_KEYS = 50_000
+_LONGEST_WINDOW_SECONDS = 3600
+
+
+def _prune_attempts(now: float) -> None:
+    """Drops keys with no recent attempts, so a flood of made-up emails
+    or IPs can't grow this dict until the server runs out of memory."""
+    for key in [k for k, dq in _attempts.items() if not dq or now - dq[-1] > _LONGEST_WINDOW_SECONDS]:
+        del _attempts[key]
 
 
 def check_rate_limit(key: str, max_attempts: int, window_seconds: int) -> None:
     now = time.time()
+    if len(_attempts) > _MAX_TRACKED_KEYS:
+        _prune_attempts(now)
     dq = _attempts[key]
     while dq and now - dq[0] > window_seconds:
         dq.popleft()
     if len(dq) >= max_attempts:
         raise RateLimitError("Too many attempts. Please wait a few minutes and try again.")
     dq.append(now)
+
+
+def client_ip() -> str:
+    """Best-effort client IP for rate limiting.
+
+    Behind a hosting proxy, request.remote_addr is the proxy's address,
+    so every user would share ONE rate-limit bucket (five sign-ups per
+    ten minutes for the whole world). PythonAnywhere puts the real
+    address in X-Real-IP, so that header is used there automatically.
+    Other hosts can name their header in TRUSTED_IP_HEADER. The header
+    is only read when configured, because a client can set any header
+    it likes when nothing in front of the app overwrites it."""
+    header = os.environ.get("TRUSTED_IP_HEADER", "").strip()
+    if not header and os.environ.get("PYTHONANYWHERE_DOMAIN"):
+        header = "X-Real-IP"
+    if header:
+        value = request.headers.get(header, "")
+        # X-Forwarded-For style lists: the proxy appends the real client last.
+        value = value.split(",")[-1].strip()
+        if value:
+            return value
+    return request.remote_addr or "unknown"
 
 
 def clear_rate_limit(key: str) -> None:
