@@ -3,7 +3,7 @@
   "calibrated": true,
   "trained_on": "Kerala clinical (Kaggle prasoonkottarathil/polycystic-ovary-syndrome-pcos), 540 rows",
   "trained_with": "src/train_kerala_pakistan.py",
-  "sklearn_version": "1.8.0",
+  "sklearn_version": "1.10.0",
   "feature_order": [
     "Age (yrs)",
     "BMI",
@@ -50,13 +50,13 @@
   "bmi_formula": "BMI = weight_kg / ((height_cm / 100) ** 2)",
   "selection": "best mean F1 over 5x5 repeated stratified CV on 80% of rows",
   "held_out_test_metrics": {
-    "accuracy": 0.9166666666666666,
+    "accuracy": 0.8981481481481481,
     "sensitivity": 0.8285714285714286,
-    "specificity": 0.958904109589041,
-    "precision": 0.90625,
-    "f1": 0.8656716417910447,
-    "auc": 0.9272015655577299,
-    "brier": 0.07681507625993908
+    "specificity": 0.9315068493150684,
+    "precision": 0.8529411764705882,
+    "f1": 0.8405797101449275,
+    "auc": 0.9264187866927592,
+    "brier": 0.08094643675322016
   },
   "all_model_metrics": {
     "LogisticRegression": {
@@ -76,12 +76,12 @@
       "auc": 0.9582333956174621
     },
     "GradientBoosting": {
-      "accuracy": 0.8861480887463244,
-      "precision": 0.8461857435626671,
-      "sensitivity": 0.8002463054187193,
-      "specificity": 0.9282758620689654,
-      "f1": 0.8204297558421733,
-      "auc": 0.9414854764735859
+      "accuracy": 0.8847580860732424,
+      "precision": 0.8438307341753997,
+      "sensitivity": 0.7988177339901478,
+      "specificity": 0.9268965517241378,
+      "f1": 0.8185102844576924,
+      "auc": 0.9417818923050789
     },
     "SVM": {
       "accuracy": 0.891200213846565,

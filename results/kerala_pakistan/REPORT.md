@@ -6,7 +6,7 @@ Each dataset was trained on its own. A stratified 20% test split was held out fi
 
 | Dataset | Rows | Inputs | Model | Accuracy | Sensitivity | Specificity | Precision | F1 | AUC | Brier |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Kerala clinical | 540 | 22 app inputs (labs, ultrasound, symptoms) | RandomForest | 91.7% | 82.9% | 95.9% | 90.6% | 0.866 | 0.927 | 0.077 |
+| Kerala clinical | 540 | 22 app inputs (labs, ultrasound, symptoms) | RandomForest | 89.8% | 82.9% | 93.2% | 85.3% | 0.841 | 0.926 | 0.081 |
 | Pakistan case-control | 240 | 9 history/symptom fields, no labs | GradientBoosting | 95.8% | 100.0% | 87.5% | 94.1% | 0.970 | 0.998 | 0.042 |
 
 ## Every candidate (mean over 25 CV splits on the 80% training part)
@@ -15,7 +15,7 @@ Each dataset was trained on its own. A stratified 20% test split was held out fi
 |---|---|---|---|---|---|---|---|
 | Kerala clinical | LogisticRegression | 89.6% ±2.8 | 81.7% | 93.4% | 86.1% | 0.836 | 0.953 |
 | Kerala clinical | RandomForest | 89.8% ±3.1 | 80.1% | 94.6% | 88.1% | 0.837 | 0.958 |
-| Kerala clinical | GradientBoosting | 88.6% ±3.2 | 80.0% | 92.8% | 84.6% | 0.820 | 0.941 |
+| Kerala clinical | GradientBoosting | 88.5% ±3.3 | 79.9% | 92.7% | 84.4% | 0.819 | 0.942 |
 | Kerala clinical | SVM | 89.1% ±3.9 | 79.3% | 93.9% | 86.6% | 0.826 | 0.951 |
 | Kerala clinical | KNN | 87.6% ±3.2 | 72.5% | 95.0% | 88.1% | 0.790 | 0.927 |
 | Kerala clinical | NaiveBayes | 88.5% ±2.0 | 80.0% | 92.6% | 84.8% | 0.818 | 0.952 |

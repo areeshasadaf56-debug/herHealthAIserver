@@ -4,7 +4,7 @@
   "served": false,
   "why_not_served": "Every control in this case-control study has regular periods, so the model mostly learns 'irregular periods = PCOS'. It does not transfer to other populations (see results/kerala_pakistan/REPORT.md).",
   "trained_on": "Pakistan case-control (figshare 25481623), 240 unique rows",
-  "sklearn_version": "1.8.0",
+  "sklearn_version": "1.10.0",
   "feature_order": [
     "Age",
     "BMI",
@@ -24,7 +24,7 @@
     "precision": 0.9411764705882353,
     "f1": 0.9696969696969697,
     "auc": 0.998046875,
-    "brier": 0.04169883632185844
+    "brier": 0.04230236784107627
   },
   "all_model_metrics": {
     "LogisticRegression": {
@@ -49,7 +49,7 @@
       "sensitivity": 0.9687384615384615,
       "specificity": 0.8830769230769231,
       "f1": 0.9560638736631126,
-      "auc": 0.9780349112426034
+      "auc": 0.9779067061143983
     },
     "SVM": {
       "accuracy": 0.9238596491228072,
