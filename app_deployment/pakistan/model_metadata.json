@@ -2,8 +2,9 @@
   "model_name": "GradientBoosting",
   "calibrated": true,
   "served": false,
-  "why_not_served": "Every control in this case-control study has regular periods, so the model mostly learns 'irregular periods = PCOS'. It does not transfer to other populations (see results/kerala_pakistan/REPORT.md).",
+  "why_not_served": "Every control in this case-control study has regular periods, so the model mostly learns 'irregular periods = PCOS' and does not transfer to other populations (see results/pcos_datasets/REPORT.md).",
   "trained_on": "Pakistan case-control (figshare 25481623), 240 unique rows",
+  "trained_with": "src/train_pcos_datasets.py",
   "sklearn_version": "1.10.0",
   "feature_order": [
     "Age",

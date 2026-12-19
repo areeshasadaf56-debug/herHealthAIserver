@@ -1,0 +1,84 @@
+{
+  "model_name": "NaiveBayes",
+  "calibrated": true,
+  "served": false,
+  "why_not_served": "Labels are self-reported ('have you been diagnosed'), only 22% are PCOS, and the app's Detection form does not ask these questions.",
+  "trained_on": "India self-report survey (Kaggle sahilkoli04/pcos2023), 464 unique rows",
+  "trained_with": "src/train_pcos_datasets.py",
+  "sklearn_version": "1.10.0",
+  "feature_order": [
+    "age",
+    "bmi",
+    "months_between_periods",
+    "periods_regular",
+    "period_days",
+    "weight_gain",
+    "hirsutism",
+    "skin_darkening",
+    "hair_loss",
+    "acne",
+    "fast_food",
+    "regular_exercise",
+    "mood_swings"
+  ],
+  "encoding": "age years; bmi kg/m2; months_between_periods (1 = monthly); period_days; every other field 1 = yes, 0 = no",
+  "held_out_test_metrics": {
+    "accuracy": 0.8172043010752689,
+    "sensitivity": 0.45,
+    "specificity": 0.9178082191780822,
+    "precision": 0.6,
+    "f1": 0.5142857142857142,
+    "auc": 0.7472602739726028,
+    "brier": 0.13413013117509776
+  },
+  "all_model_metrics": {
+    "LogisticRegression": {
+      "accuracy": 0.8581981981981984,
+      "precision": 0.7393353313353314,
+      "sensitivity": 0.5529411764705883,
+      "specificity": 0.9434482758620689,
+      "f1": 0.629167790286589,
+      "auc": 0.8542773833671401
+    },
+    "RandomForest": {
+      "accuracy": 0.8571099099099101,
+      "precision": 0.750103008103008,
+      "sensitivity": 0.5279411764705882,
+      "specificity": 0.9489655172413792,
+      "f1": 0.6155309754473269,
+      "auc": 0.8690162271805275
+    },
+    "GradientBoosting": {
+      "accuracy": 0.8349981981981982,
+      "precision": 0.661546528634764,
+      "sensitivity": 0.5377941176470589,
+      "specificity": 0.9179310344827587,
+      "f1": 0.5881462058568844,
+      "auc": 0.8506528904665315
+    },
+    "SVM": {
+      "accuracy": 0.8684396396396395,
+      "precision": 0.7845413475413474,
+      "sensitivity": 0.5501470588235294,
+      "specificity": 0.9572413793103448,
+      "f1": 0.643268258178603,
+      "auc": 0.8424873225152131
+    },
+    "KNN": {
+      "accuracy": 0.857628828828829,
+      "precision": 0.7732004662004661,
+      "sensitivity": 0.49323529411764705,
+      "specificity": 0.9593103448275861,
+      "f1": 0.5961547192215858,
+      "auc": 0.8345081135902638
+    },
+    "NaiveBayes": {
+      "accuracy": 0.8505873873873873,
+      "precision": 0.6656105251817327,
+      "sensitivity": 0.6483823529411765,
+      "specificity": 0.906896551724138,
+      "f1": 0.6526388690490896,
+      "auc": 0.8568483772819474
+    }
+  }
+}
