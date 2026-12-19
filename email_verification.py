@@ -35,6 +35,16 @@ outgoing SMTP to Gmail):
          os.environ["SMTP_USERNAME"] = "<the gmail address>"
          os.environ["SMTP_PASSWORD"] = "<the 16-character app password>"
   3. Reload the web app.
+
+Who the email appears to come from:
+  * The display name is "Wellness Saheli" (override with SMTP_FROM_NAME),
+    so inboxes show the app's name instead of a bare address.
+  * The address is SMTP_FROM, or SMTP_USERNAME when that's unset. Gmail
+    always sends from the account you log in with (or one of its
+    verified "Send mail as" aliases), so to stop codes coming from a
+    personal address, create a separate Gmail account just for the app
+    (for example wellnesssaheli.app@gmail.com), make an App Password on
+    it, and use that account as SMTP_USERNAME / SMTP_PASSWORD.
 """
 
 import os
@@ -43,11 +53,14 @@ import smtplib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # DB_DIR lets tests point every database at a temp folder; unset in production.
 DB_PATH = os.path.join(os.environ.get("DB_DIR") or os.path.dirname(os.path.abspath(__file__)), "accounts.db")
+
+DEFAULT_FROM_NAME = "Wellness Saheli"
 
 CODE_TTL_MINUTES = 10
 MAX_WRONG_ATTEMPTS = 5
@@ -97,6 +110,7 @@ init_codes_table()
 def smtp_configured() -> bool:
     """SMTP_HOST is the switch. Also read: SMTP_PORT (default 587),
     SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM (defaults to SMTP_USERNAME),
+    SMTP_FROM_NAME (display name, defaults to "Wellness Saheli"),
     SMTP_USE_SSL=1 for implicit TLS (port 465) instead of STARTTLS."""
     return bool(os.environ.get("SMTP_HOST", "").strip())
 
@@ -247,17 +261,29 @@ def send_code(email: str, purpose: str, code: str) -> str | None:
     )
 
 
+def _from_header(configured: str) -> str:
+    """'Wellness Saheli <address>' for the From header. A display name
+    already given in SMTP_FROM ('Name <addr>') is kept; otherwise
+    SMTP_FROM_NAME, defaulting to the app's name, is used."""
+    name, addr = parseaddr(configured.strip())
+    if not addr:
+        return configured.strip()
+    if not name:
+        name = os.environ.get("SMTP_FROM_NAME", "").strip() or DEFAULT_FROM_NAME
+    return formataddr((name, addr))
+
+
 def _send_smtp(to_addr: str, subject: str, body: str) -> None:
     host = os.environ["SMTP_HOST"].strip()
     port = int(os.environ.get("SMTP_PORT", "587"))
     username = os.environ.get("SMTP_USERNAME", "")
     password = os.environ.get("SMTP_PASSWORD", "")
-    from_addr = os.environ.get("SMTP_FROM", "") or username
+    from_header = _from_header(os.environ.get("SMTP_FROM", "") or username)
     use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in ("1", "true", "yes")
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = from_addr
+    msg["From"] = from_header
     msg["To"] = to_addr
     msg.set_content(body)
 
