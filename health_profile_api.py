@@ -129,7 +129,9 @@ def save_profile(user_id):
     if forbidden:
         return forbidden
 
-    body = request.get_json(force=True) or {}
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"detail": "Profile must be a JSON object."}), 400
 
     # Basic sanity check -- don't silently accept a payload for a
     # different user_id than the URL says.

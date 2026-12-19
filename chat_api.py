@@ -213,6 +213,10 @@ def _fallback_ack(language):
 
 
 MAX_ATTACHMENT_CHARS = 6000  # keep extracted text from blowing up the prompt
+MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024  # decoded file size
+MAX_PDF_PAGES = 30  # stop a huge PDF from tying up the server
+MAX_MESSAGE_CHARS = 4000
+MAX_HISTORY_ENTRIES = 10  # the app sends at most the last 10 turns
 
 
 def _extract_attachment_text(attachment):
@@ -230,11 +234,15 @@ def _extract_attachment_text(attachment):
       pretending to have looked at it. Swap in a vision-capable Groq
       model later (e.g. a llama-3.2-*-vision variant) to change that.
     """
-    file_name = attachment.get("file_name", "attachment")
-    mime_type = attachment.get("mime_type", "")
+    # The file name goes into the prompt, so keep it short and on one line.
+    file_name = " ".join(str(attachment.get("file_name") or "attachment").split())[:120]
+    mime_type = str(attachment.get("mime_type") or "")
     data_b64 = attachment.get("data_base64")
-    if not data_b64:
+    if not data_b64 or not isinstance(data_b64, str):
         return f"[User attached a file: {file_name}]", None
+
+    if len(data_b64) * 3 // 4 > MAX_ATTACHMENT_BYTES:
+        return f"[User attached a file: {file_name} (too large to read)]", None
 
     try:
         raw = base64.b64decode(data_b64)
@@ -259,7 +267,9 @@ def _extract_attachment_text(attachment):
             )
         try:
             reader = PdfReader(io.BytesIO(raw))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            text = "\n".join(
+                page.extract_text() or "" for page in reader.pages[:MAX_PDF_PAGES]
+            )
             return f"[User attached a PDF: {file_name}]", text[:MAX_ATTACHMENT_CHARS]
         except Exception:
             return f"[User attached a PDF: {file_name} (couldn't be read)]", None
@@ -305,12 +315,16 @@ def _history_to_messages(history):
     caller (chat()) prepends that before calling this function's output.
     """
     messages = []
-    for entry in history:
+    if not isinstance(history, list):
+        return messages
+    for entry in history[-MAX_HISTORY_ENTRIES:]:
+        if not isinstance(entry, dict):
+            continue
         role = entry.get("role")
         text = entry.get("message", "")
-        if role not in ("user", "assistant") or not text:
+        if role not in ("user", "assistant") or not isinstance(text, str) or not text:
             continue
-        messages.append({"role": role, "content": text})
+        messages.append({"role": role, "content": text[:MAX_MESSAGE_CHARS]})
     return messages
 
 
@@ -343,15 +357,22 @@ def chat():
     if request.method == "OPTIONS":
         return "", 204
 
-    body = request.get_json(force=True) or {}
-    user_message = body.get("message", "").strip()
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"detail": "Request body must be a JSON object."}), 400
+    user_message = body.get("message") or ""
+    if not isinstance(user_message, str):
+        return jsonify({"detail": "message must be text"}), 422
+    user_message = user_message.strip()
+    if len(user_message) > MAX_MESSAGE_CHARS:
+        return jsonify({"detail": "That message is too long. Please send a shorter one."}), 413
     history = body.get("history", [])
-    language = body.get("language", "en")
+    language = body.get("language") if body.get("language") in ("en", "ur") else "en"
     attachment = body.get("attachment")
 
     attachment_note = None
     attachment_text = None
-    if attachment:
+    if isinstance(attachment, dict):
         attachment_note, attachment_text = _extract_attachment_text(attachment)
 
     if not user_message and not attachment_note:

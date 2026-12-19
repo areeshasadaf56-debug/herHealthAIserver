@@ -58,6 +58,7 @@ from auth_utils import (
     RateLimitError,
     check_rate_limit,
     clear_rate_limit,
+    client_ip,
     invalidate_all_sessions_for_account,
     invalidate_session,
     issue_session,
@@ -92,6 +93,17 @@ REQUIRED_FIELDS = [
 ]
 
 app = Flask(__name__)
+
+# Refuse request bodies over 12 MB before reading them. The biggest
+# legitimate body is a chat attachment (capped at 8 MB of file, which is
+# about 11 MB once base64-encoded); without a cap one request could fill
+# the server's memory.
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
+
+
+@app.errorhandler(413)
+def _too_large(_error):
+    return jsonify({"detail": "That upload is too large. Please send a smaller file."}), 413
 
 # These two were missing from the live server entirely -- both files
 # (health_profile_api.py, chat_api.py) need to be uploaded to this same
@@ -164,7 +176,7 @@ def normalize_email(email: str) -> str:
 
 def _client_key() -> str:
     """Best-effort client identifier for rate limiting."""
-    return request.remote_addr or "unknown"
+    return client_ip()
 
 
 @app.route("/signup", methods=["POST", "OPTIONS"])
@@ -532,6 +544,14 @@ def add_cors_headers(response):
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "*"
     response.headers["Access-Control-Allow-Headers"] = "*"
+    # Basic hardening headers. HSTS tells browsers (the web build) to
+    # only ever use HTTPS for this host; the rest stop a JSON response
+    # being sniffed as HTML, framed, or cached by shared caches.
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -631,8 +651,13 @@ def predict():
     if request.method == "OPTIONS":
         return "", 204
 
+    try:
+        check_rate_limit(f"predict:{_client_key()}", max_attempts=60, window_seconds=60)
+    except RateLimitError as e:
+        return jsonify({"detail": e.detail}), 429
+
     data = request.get_json(silent=True)
-    if data is None:
+    if not isinstance(data, dict):
         return jsonify({"detail": "Request body must be valid JSON."}), 400
 
     missing = [field for field in REQUIRED_FIELDS if field not in data]
