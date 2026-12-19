@@ -2,7 +2,7 @@
 flask>=3.0.0
 joblib>=1.3.0
 numpy>=1.24.0
-scikit-learn>=1.3.0
+scikit-learn==1.10.0  # pinned: the saved model files only load on the version that wrote them
 groq>=0.11.0
 # werkzeug (password hashing) is installed automatically as a Flask dependency
 

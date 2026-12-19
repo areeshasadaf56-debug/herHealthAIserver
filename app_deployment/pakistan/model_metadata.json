@@ -1,0 +1,80 @@
+{
+  "model_name": "GradientBoosting",
+  "calibrated": true,
+  "served": false,
+  "why_not_served": "Every control in this case-control study has regular periods, so the model mostly learns 'irregular periods = PCOS' and does not transfer to other populations (see results/pcos_datasets/REPORT.md).",
+  "trained_on": "Pakistan case-control (figshare 25481623), 240 unique rows",
+  "trained_with": "src/train_pcos_datasets.py",
+  "sklearn_version": "1.10.0",
+  "feature_order": [
+    "Age",
+    "BMI",
+    "Marital Status",
+    "Menstrual Irregularity",
+    "Hirutism",
+    "Family History of PCOS",
+    "Vitamins",
+    "Diabetes",
+    "Blood Pressure"
+  ],
+  "encoding": "Age in years, BMI in kg/m2, every other field 1 = yes / married, 0 = no",
+  "held_out_test_metrics": {
+    "accuracy": 0.9583333333333334,
+    "sensitivity": 1.0,
+    "specificity": 0.875,
+    "precision": 0.9411764705882353,
+    "f1": 0.9696969696969697,
+    "auc": 0.998046875,
+    "brier": 0.04230236784107627
+  },
+  "all_model_metrics": {
+    "LogisticRegression": {
+      "accuracy": 0.9124696356275303,
+      "precision": 0.9616585089628568,
+      "sensitivity": 0.9062153846153846,
+      "specificity": 0.9251282051282051,
+      "f1": 0.9321234774592745,
+      "auc": 0.9713309664694281
+    },
+    "RandomForest": {
+      "accuracy": 0.9354116059379217,
+      "precision": 0.9455612779690742,
+      "sensitivity": 0.9592615384615385,
+      "specificity": 0.8866666666666667,
+      "f1": 0.9519146325126348,
+      "auc": 0.9851534516765286
+    },
+    "GradientBoosting": {
+      "accuracy": 0.9406477732793522,
+      "precision": 0.9445925953994919,
+      "sensitivity": 0.9687384615384615,
+      "specificity": 0.8830769230769231,
+      "f1": 0.9560638736631126,
+      "auc": 0.9779067061143983
+    },
+    "SVM": {
+      "accuracy": 0.9238596491228072,
+      "precision": 0.9649656137743093,
+      "sensitivity": 0.9203076923076924,
+      "specificity": 0.9305128205128206,
+      "f1": 0.9413871358060564,
+      "auc": 0.9613266272189348
+    },
+    "KNN": {
+      "accuracy": 0.8937381916329286,
+      "precision": 0.9299588387735315,
+      "sensitivity": 0.9125538461538462,
+      "specificity": 0.8546153846153847,
+      "f1": 0.9198282984498579,
+      "auc": 0.951339842209073
+    },
+    "NaiveBayes": {
+      "accuracy": 0.9071794871794872,
+      "precision": 0.9936,
+      "sensitivity": 0.8669538461538461,
+      "specificity": 0.9871794871794871,
+      "f1": 0.9245800481154534,
+      "auc": 0.9733613412228798
+    }
+  }
+}

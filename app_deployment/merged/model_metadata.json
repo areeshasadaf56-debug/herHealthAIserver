@@ -1,0 +1,75 @@
+{
+  "model_name": "NaiveBayes",
+  "calibrated": true,
+  "served": false,
+  "why_not_served": "/predict takes the app's 22 inputs. This model only sees 4 coarse fields and does worse than the Kerala model on Kerala women.",
+  "trained_on": "Kerala + Pakistan + India merged on shared fields, 1244 rows",
+  "trained_with": "src/train_pcos_datasets.py",
+  "sklearn_version": "1.10.0",
+  "feature_order": [
+    "age",
+    "bmi",
+    "irregular_cycle",
+    "hirsutism"
+  ],
+  "encoding": "age years; bmi kg/m2; irregular_cycle and hirsutism 1 = yes, 0 = no",
+  "held_out_test_metrics": {
+    "accuracy": 0.7991967871485943,
+    "sensitivity": 0.6666666666666666,
+    "specificity": 0.8703703703703703,
+    "precision": 0.7341772151898734,
+    "f1": 0.6987951807228916,
+    "auc": 0.8317014332340003,
+    "brier": 0.1445272485122641
+  },
+  "all_model_metrics": {
+    "LogisticRegression": {
+      "accuracy": 0.8084422110552764,
+      "precision": 0.7590190378967563,
+      "sensitivity": 0.6745915492957747,
+      "specificity": 0.8813783914728682,
+      "f1": 0.7127030616520672,
+      "auc": 0.8552460211852511
+    },
+    "RandomForest": {
+      "accuracy": 0.7784924623115579,
+      "precision": 0.6907406314563431,
+      "sensitivity": 0.6763219315895372,
+      "specificity": 0.8341642441860466,
+      "f1": 0.6828845360302972,
+      "auc": 0.8387493268720851
+    },
+    "GradientBoosting": {
+      "accuracy": 0.7917587939698493,
+      "precision": 0.7172065162628375,
+      "sensitivity": 0.6797102615694165,
+      "specificity": 0.8528003875968992,
+      "f1": 0.6967140098129447,
+      "auc": 0.8524553400831344
+    },
+    "SVM": {
+      "accuracy": 0.8070351758793969,
+      "precision": 0.7537473927870623,
+      "sensitivity": 0.6763058350100605,
+      "specificity": 0.8782800387596899,
+      "f1": 0.7115227573057119,
+      "auc": 0.8292845634855647
+    },
+    "KNN": {
+      "accuracy": 0.7867336683417085,
+      "precision": 0.715497540231926,
+      "sensitivity": 0.6609175050301811,
+      "specificity": 0.855295542635659,
+      "f1": 0.6860992989490541,
+      "auc": 0.832401699440831
+    },
+    "NaiveBayes": {
+      "accuracy": 0.7961809045226131,
+      "precision": 0.7072397864418697,
+      "sensitivity": 0.72758953722334,
+      "specificity": 0.8335368217054264,
+      "f1": 0.7153684859271305,
+      "auc": 0.8570335847449035
+    }
+  }
+}
