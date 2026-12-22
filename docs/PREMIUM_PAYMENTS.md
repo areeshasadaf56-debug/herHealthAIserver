@@ -14,8 +14,10 @@
 | Saheli's weekly insights (AI write-up of your patterns) | 🔒 | ✓ |
 | Doctor report PDF (create and share) | 🔒 | ✓ |
 
-Messages that sound like a crisis always reach Saheli, even after the
-free daily chats are used up.
+Messages that sound like a crisis are always answered, even after the
+free daily chats are used up: first with up to 10 more AI replies
+(`CRISIS_CHAT_EXTRA_PER_DAY`), then with a fixed reply that lists
+helplines and doesn't use the AI quota.
 
 ## Where it is enforced
 
@@ -34,9 +36,10 @@ Until real billing is connected:
 * "Get Premium" explains that payments aren't set up and offers
   **Demo Premium (testing only)**: a switch that turns Premium on or off
   for free through `POST /premium/demo`.
-* The server only allows that switch while `PREMIUM_DEMO_ENABLED=1`
-  (the default). **Set `PREMIUM_DEMO_ENABLED=0` on the server the day
-  real payments go live**, so nobody can give themselves Premium.
+* The server only allows that switch while `PREMIUM_DEMO_ENABLED=1`.
+  It is **off by default**. While it is on, any signed-in user can give
+  themselves Premium, so turn it on only to test and then remove it.
+  Turning it off also ends Premium that was switched on this way.
 
 ## What's needed for real payments
 
@@ -72,6 +75,6 @@ Until real billing is connected:
    * handle renewals and cancellations, using store notifications
      (Google Real-time Developer Notifications, App Store Server
      Notifications, Stripe webhooks) to call `grant` or `revoke`.
-7. **Switch off the demo** with `PREMIUM_DEMO_ENABLED=0`, and add
+7. **Check the demo is off** (`PREMIUM_DEMO_ENABLED` not set), and add
    "Restore purchases" and "Manage subscription" links on the Premium
    page, which both stores require.
