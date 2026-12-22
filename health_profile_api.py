@@ -33,9 +33,10 @@ lightweight schema.
 """
 
 import os
+import re
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, g
 
 from auth_utils import require_auth
@@ -65,6 +66,16 @@ def init_db():
         CREATE TABLE IF NOT EXISTS health_profiles (
             user_id TEXT PRIMARY KEY,
             profile_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    # Period dates and cycle settings (see /cycle below).
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cycle_data (
+            user_id TEXT PRIMARY KEY,
+            cycle_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
         """
@@ -188,12 +199,158 @@ def delete_profile(user_id):
 
 
 def delete_profile_for_user(user_id: str) -> None:
-    """Removes a user's stored profile, if any. Shared by
+    """Removes a user's stored profile and period dates, if any. Shared by
     DELETE /profile/<user_id> and DELETE /account (main_flask.py).
     No auth check here: callers must have checked ownership first."""
     conn = _get_connection()
     try:
-        conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
-        conn.commit()
+        with conn:  # both go, or neither does
+            conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM cycle_data WHERE user_id = ?", (user_id,))
     finally:
         conn.close()
+
+
+# ---- Period dates (/cycle) ----------------------------------------------
+#
+# Kept apart from the profile document on purpose. The profile is replaced
+# whole on every save, so two phones could overwrite each other's period
+# dates. Here every date carries the time it was last changed ("at",
+# milliseconds since 1970) and the newest change to EACH date wins, so
+# dates logged on two phones are combined. A removed date is kept with
+# "on": false, otherwise a phone that hasn't heard about the removal would
+# bring it back.
+#
+#   {"starts": {"2026-12-01": {"on": true, "at": 1796083200000}, ...},
+#    "cycle_length":  {"value": 28, "at": 1796083200000} or null,
+#    "period_length": {"value": 5,  "at": 1796083200000} or null}
+
+MAX_CYCLE_STARTS = 1000  # removed dates included; decades of periods
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# Same limits as the app's Cycle Data screen.
+_CYCLE_SETTINGS = {"cycle_length": (21, 45), "period_length": (2, 10)}
+
+
+class _BadCycleData(ValueError):
+    pass
+
+
+def _clean_at(value, now_ms: int) -> int:
+    if type(value) is not int or value < 0:
+        raise _BadCycleData("Each change needs a valid time.")
+    # A phone whose clock runs ahead must not win over every later change.
+    return min(value, now_ms)
+
+
+def _storable_date(text: str) -> bool:
+    if not _DATE_RE.fullmatch(text):
+        return False
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return False
+    # One day of slack: it is already tomorrow in some time zones.
+    latest = datetime.now(timezone.utc).date() + timedelta(days=1)
+    return date(1950, 1, 1) <= day <= latest
+
+
+def _clean_cycle(body) -> dict:
+    """Validates a phone's copy. Raises _BadCycleData if it is malformed.
+    A date that can't be a period start (impossible, or in the future) is
+    left out, so one such date doesn't stop the rest from being saved."""
+    if not isinstance(body, dict):
+        raise _BadCycleData("Cycle data must be a JSON object.")
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    raw_starts = body.get("starts", {})
+    if not isinstance(raw_starts, dict):
+        raise _BadCycleData("starts must be a JSON object.")
+    starts = {}
+    for day, entry in raw_starts.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("on"), bool):
+            raise _BadCycleData("Each period date needs on: true or false.")
+        at = _clean_at(entry.get("at"), now_ms)
+        if _storable_date(day):
+            starts[day] = {"on": entry["on"], "at": at}
+
+    clean = {"starts": starts}
+    for name, (low, high) in _CYCLE_SETTINGS.items():
+        entry = body.get(name)
+        if entry is None:
+            clean[name] = None
+            continue
+        value = entry.get("value") if isinstance(entry, dict) else None
+        if type(value) is not int or not low <= value <= high:
+            raise _BadCycleData(f"{name} must be between {low} and {high}.")
+        clean[name] = {"value": value, "at": _clean_at(entry.get("at"), now_ms)}
+    return clean
+
+
+def _newer(stored, incoming):
+    if stored is None or incoming is None:
+        return stored or incoming
+    return incoming if incoming["at"] > stored["at"] else stored
+
+
+def _merge_cycle(stored: dict, incoming: dict) -> dict:
+    merged = {"starts": dict(stored["starts"])}
+    for day, entry in incoming["starts"].items():
+        merged["starts"][day] = _newer(merged["starts"].get(day), entry)
+    for name in _CYCLE_SETTINGS:
+        merged[name] = _newer(stored.get(name), incoming[name])
+    return merged
+
+
+@health_profile_bp.route("/cycle", methods=["GET"])
+@require_auth
+def get_cycle():
+    """Returns the signed-in account's period dates, or 404 if none are
+    stored. The account always comes from the session token."""
+    conn = _get_connection()
+    try:
+        row = conn.execute(
+            "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (g.current_user_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return jsonify({"detail": "No cycle data saved yet."}), 404
+    return jsonify(json.loads(row["cycle_json"]))
+
+
+@health_profile_bp.route("/cycle", methods=["PUT"])
+@require_auth
+def save_cycle():
+    """Combines the phone's period dates with the stored ones and returns
+    the result, which the phone then shows."""
+    try:
+        incoming = _clean_cycle(request.get_json(force=True, silent=True))
+    except _BadCycleData as e:
+        return jsonify({"detail": str(e)}), 400
+
+    user_id = g.current_user_id
+    conn = _get_connection()
+    try:
+        with conn:
+            # Lock before reading, so two phones saving at the same moment
+            # can't both start from the same old copy.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            merged = _merge_cycle(json.loads(row["cycle_json"]), incoming) if row else incoming
+            if len(merged["starts"]) > MAX_CYCLE_STARTS:
+                return jsonify({"detail": "Too many period dates."}), 413
+            conn.execute(
+                """
+                INSERT INTO cycle_data (user_id, cycle_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    cycle_json = excluded.cycle_json,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, json.dumps(merged), datetime.now(timezone.utc).isoformat()),
+            )
+    finally:
+        conn.close()
+    return jsonify(merged)

@@ -39,6 +39,7 @@ def _clean_state():
     conn = sqlite3.connect(os.path.join(_DB_DIR, "health_profiles.db"))
     with conn:
         conn.execute("DELETE FROM health_profiles")
+        conn.execute("DELETE FROM cycle_data")
     conn.close()
     auth_utils._attempts.clear()
     yield
