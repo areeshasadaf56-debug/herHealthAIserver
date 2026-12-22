@@ -301,6 +301,28 @@ def _merge_cycle(stored: dict, incoming: dict) -> dict:
     return merged
 
 
+def _read_cycle(conn, user_id: str):
+    """The stored period dates, or None. With _write_cycle, the only
+    place that touches cycle_json."""
+    row = conn.execute(
+        "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    return json.loads(row["cycle_json"]) if row else None
+
+
+def _write_cycle(conn, user_id: str, cycle: dict) -> None:
+    conn.execute(
+        """
+        INSERT INTO cycle_data (user_id, cycle_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            cycle_json = excluded.cycle_json,
+            updated_at = excluded.updated_at
+        """,
+        (user_id, json.dumps(cycle), datetime.now(timezone.utc).isoformat()),
+    )
+
+
 @health_profile_bp.route("/cycle", methods=["GET"])
 @require_auth
 def get_cycle():
@@ -308,14 +330,12 @@ def get_cycle():
     stored. The account always comes from the session token."""
     conn = _get_connection()
     try:
-        row = conn.execute(
-            "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (g.current_user_id,)
-        ).fetchone()
+        stored = _read_cycle(conn, g.current_user_id)
     finally:
         conn.close()
-    if row is None:
+    if stored is None:
         return jsonify({"detail": "No cycle data saved yet."}), 404
-    return jsonify(json.loads(row["cycle_json"]))
+    return jsonify(stored)
 
 
 @health_profile_bp.route("/cycle", methods=["PUT"])
@@ -335,22 +355,11 @@ def save_cycle():
             # Lock before reading, so two phones saving at the same moment
             # can't both start from the same old copy.
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (user_id,)
-            ).fetchone()
-            merged = _merge_cycle(json.loads(row["cycle_json"]), incoming) if row else incoming
+            stored = _read_cycle(conn, user_id)
+            merged = _merge_cycle(stored, incoming) if stored else incoming
             if len(merged["starts"]) > MAX_CYCLE_STARTS:
                 return jsonify({"detail": "Too many period dates."}), 413
-            conn.execute(
-                """
-                INSERT INTO cycle_data (user_id, cycle_json, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    cycle_json = excluded.cycle_json,
-                    updated_at = excluded.updated_at
-                """,
-                (user_id, json.dumps(merged), datetime.now(timezone.utc).isoformat()),
-            )
+            _write_cycle(conn, user_id, merged)
     finally:
         conn.close()
     return jsonify(merged)
