@@ -45,9 +45,11 @@ accounts row. Required by Google Play's account deletion policy.
 """
 
 import os
+import re
 import secrets
 import sqlite3
 from flask import Flask, g, request, jsonify
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
 from health_profile_api import health_profile_bp, delete_profile_for_user
 from chat_api import chat_bp
@@ -61,7 +63,9 @@ from auth_utils import (
     invalidate_all_sessions_for_account,
     invalidate_session,
     issue_session,
+    json_body,
     require_auth,
+    text_field,
 )
 import email_verification as ev
 import pcos_model
@@ -91,6 +95,20 @@ app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 @app.errorhandler(413)
 def _too_large(_error):
     return jsonify({"detail": "That upload is too large. Please send a smaller file."}), 413
+
+
+@app.errorhandler(HTTPException)
+def _http_error(error):
+    """Errors Flask raises itself (unknown address, wrong method, an
+    unexpected crash) as JSON, like every other answer. The app can't
+    read Flask's default HTML pages."""
+    messages = {
+        404: "That address doesn't exist on this server.",
+        405: "That request method isn't supported here.",
+    }
+    detail = messages.get(error.code, "Something went wrong. Please try again.")
+    return jsonify({"detail": detail}), error.code or 500
+
 
 # These two were missing from the live server entirely -- both files
 # (health_profile_api.py, chat_api.py) need to be uploaded to this same
@@ -144,6 +162,8 @@ def _init_accounts_table() -> None:
             "UPDATE accounts SET user_id = ? WHERE email = ?",
             (secrets.token_hex(16), email),
         )
+    # Account deletion looks the account up by user_id.
+    conn.execute("CREATE INDEX IF NOT EXISTS accounts_user_id ON accounts (user_id)")
     conn.commit()
     conn.close()
 
@@ -159,6 +179,24 @@ def get_db():
 
 def normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+MAX_EMAIL_CHARS = 254  # the longest address mail servers accept
+MAX_NAME_CHARS = 100
+MAX_PASSWORD_CHARS = 200
+
+_EMAIL = re.compile(r"[^\s@]+@[^\s@.]+(\.[^\s@.]+)+")
+
+
+def is_valid_email(email: str) -> bool:
+    """Shape check only (name@domain.tld, no spaces or line breaks).
+    Whether the mailbox exists is proved by the emailed code."""
+    return len(email) <= MAX_EMAIL_CHARS and _EMAIL.fullmatch(email) is not None
+
+
+# Checked when an email has no account, so that answer takes as long as a
+# wrong password and timing doesn't reveal which emails are registered.
+_DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(8))
 
 
 def _client_key() -> str:
@@ -181,48 +219,49 @@ def signup():
     except RateLimitError as e:
         return jsonify({"detail": e.detail}), 429
 
-    data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
-    email = normalize_email(data.get("email") or "")
-    password = data.get("password") or ""
+    data = json_body()
+    name = text_field(data, "name").strip()
+    email = normalize_email(text_field(data, "email"))
+    password = text_field(data, "password")
 
     if not name or not email or not password:
         return jsonify({"detail": "Name, email, and password are all required."}), 422
 
-    if "@" not in email:
+    if not is_valid_email(email):
         return jsonify({"detail": "Please enter a valid email address."}), 422
+
+    if len(name) > MAX_NAME_CHARS:
+        return jsonify({"detail": f"Name must be at most {MAX_NAME_CHARS} characters."}), 422
+
+    if len(password) > MAX_PASSWORD_CHARS:
+        return jsonify({"detail": f"Password must be at most {MAX_PASSWORD_CHARS} characters."}), 422
 
     if len(password) < 6:
         return jsonify({"detail": "Password must be at least 6 characters."}), 422
 
     conn = get_db()
     try:
-        existing = conn.execute(
+        # An existing row that was never verified: nobody proved they own
+        # this address, so it holds no data and grants no access. Let the
+        # new sign-up replace its name/password -- otherwise anyone could
+        # squat an email address by signing up with it first. One
+        # statement, so two sign-ups at the same moment can't collide.
+        conn.execute(
+            "INSERT INTO accounts (email, password_hash, name, user_id, email_verified) "
+            "VALUES (?, ?, ?, ?, 0) "
+            "ON CONFLICT(email) DO UPDATE SET "
+            "password_hash = excluded.password_hash, name = excluded.name "
+            "WHERE email_verified = 0",
+            (email, generate_password_hash(password), name, secrets.token_hex(16)),
+        )
+        conn.commit()
+        user_id, verified = conn.execute(
             "SELECT user_id, email_verified FROM accounts WHERE email = ?", (email,)
         ).fetchone()
-        if existing and existing[1]:
+        if verified:
             return jsonify({
                 "detail": "An account with this email already exists. Try signing in instead."
             }), 409
-
-        if existing:
-            # Never verified: nobody proved they own this address, so the
-            # row holds no data and grants no access. Let the new sign-up
-            # replace its name/password -- otherwise anyone could squat
-            # an email address by signing up with it first.
-            user_id = existing[0]
-            conn.execute(
-                "UPDATE accounts SET password_hash = ?, name = ? WHERE email = ?",
-                (generate_password_hash(password), name, email),
-            )
-        else:
-            user_id = secrets.token_hex(16)
-            conn.execute(
-                "INSERT INTO accounts (email, password_hash, name, user_id, email_verified) "
-                "VALUES (?, ?, ?, ?, 0)",
-                (email, generate_password_hash(password), name, user_id),
-            )
-        conn.commit()
     finally:
         conn.close()
 
@@ -237,13 +276,17 @@ def signin():
     if request.method == "OPTIONS":
         return "", 204
 
-    data = request.get_json(silent=True) or {}
-    email = normalize_email(data.get("email") or "")
-    password = data.get("password") or ""
+    data = json_body()
+    email = normalize_email(text_field(data, "email"))
+    password = text_field(data, "password")
 
     rate_key = f"signin:{_client_key()}:{email}"
+    # Also capped per account, whatever the IP, so guessing one person's
+    # password from many addresses doesn't get unlimited tries.
+    account_rate_key = f"signin-account:{email}"
     try:
         check_rate_limit(rate_key, max_attempts=8, window_seconds=300)
+        check_rate_limit(account_rate_key, max_attempts=30, window_seconds=900)
     except RateLimitError as e:
         return jsonify({"detail": e.detail}), 429
 
@@ -257,6 +300,7 @@ def signin():
         conn.close()
 
     if row is None:
+        check_password_hash(_DUMMY_PASSWORD_HASH, password)
         # Same message as a wrong password below -- distinguishing them
         # lets an attacker enumerate which emails have accounts.
         return jsonify({"detail": "Incorrect email or password."}), 401
@@ -266,6 +310,7 @@ def signin():
         return jsonify({"detail": "Incorrect email or password."}), 401
 
     clear_rate_limit(rate_key)
+    clear_rate_limit(account_rate_key)
 
     # Only reached with the correct password, so this doesn't reveal
     # anything to someone who doesn't already know it.
@@ -293,7 +338,7 @@ def logout():
 
 
 def _parse_purpose(data: dict) -> str | None:
-    purpose = (data.get("purpose") or "").strip().lower()
+    purpose = text_field(data, "purpose").strip().lower()
     return purpose if purpose in ev.PURPOSES else None
 
 
@@ -309,10 +354,10 @@ def verify_email_request():
     if request.method == "OPTIONS":
         return "", 204
 
-    data = request.get_json(silent=True) or {}
-    email = normalize_email(data.get("email") or "")
+    data = json_body()
+    email = normalize_email(text_field(data, "email"))
     purpose = _parse_purpose(data)
-    if not email or "@" not in email or purpose is None:
+    if not is_valid_email(email) or purpose is None:
         return jsonify({"detail": "A valid email and purpose are required."}), 422
 
     try:
@@ -365,8 +410,8 @@ def verify_email_confirm():
     if request.method == "OPTIONS":
         return "", 204
 
-    data = request.get_json(silent=True) or {}
-    email = normalize_email(data.get("email") or "")
+    data = json_body()
+    email = normalize_email(text_field(data, "email"))
     purpose = _parse_purpose(data)
     code = str(data.get("code") or "")
     if not email or purpose is None or not code:
@@ -416,10 +461,10 @@ def reset_password():
     if request.method == "OPTIONS":
         return "", 204
 
-    data = request.get_json(silent=True) or {}
-    email = normalize_email(data.get("email") or "")
+    data = json_body()
+    email = normalize_email(text_field(data, "email"))
     code = str(data.get("code") or "")
-    new_password = data.get("new_password") or ""
+    new_password = text_field(data, "new_password")
 
     try:
         check_rate_limit(f"reset:{_client_key()}:{email}", max_attempts=10, window_seconds=900)
@@ -431,6 +476,9 @@ def reset_password():
 
     if not new_password or len(new_password) < 6:
         return jsonify({"detail": "Password must be at least 6 characters."}), 422
+
+    if len(new_password) > MAX_PASSWORD_CHARS:
+        return jsonify({"detail": f"Password must be at most {MAX_PASSWORD_CHARS} characters."}), 422
 
     if not ev.check_code(email, "reset", code, consume=True):
         return jsonify({
@@ -622,6 +670,8 @@ def predict():
 #   2 = Generally use the method
 #   3 = Use with caution / not usually recommended unless no better option
 #   4 = Method should not be used
+# Where the published tables split a condition into sub-groups that this
+# list doesn't, the most restrictive sub-group's category is used.
 
 METHODS = [
     {"id": "chc", "label": "Combined hormonal contraceptives"},
@@ -727,7 +777,7 @@ ELIGIBILITY_MATRIX = {
     "migraine_with_aura": {"chc": 4, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
     "diabetes_no_vascular": {"chc": 2, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "diabetes_with_vascular": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 3},
-    "breastfeeding_lt6weeks": {"chc": 4, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
+    "breastfeeding_lt6weeks": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
     "postpartum_non_breastfeeding": {"chc": 3, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 2, "cu_iud": 2, "barrier": 1, "lam": 4, "sterilization": 1},
     "current_breast_cancer": {"chc": 4, "pop": 4, "inj": 4, "imp": 4, "lng_iud": 4, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "past_breast_cancer_5yrs": {"chc": 3, "pop": 3, "inj": 3, "imp": 3, "lng_iud": 3, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
@@ -787,8 +837,8 @@ ELIGIBILITY_MATRIX = {
     "endometrial_cancer": {"chc": 2, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 4, "cu_iud": 4, "barrier": 1, "lam": 1, "sterilization": 3},
     "endometriosis": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 2, "barrier": 1, "lam": 1, "sterilization": 2},
     "epilepsy": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
-    "gall_bladder_disease": {"chc": 2, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
-    "gestational_trophoblastic_disease": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 4, "barrier": 1, "lam": 1, "sterilization": 3},
+    "gall_bladder_disease": {"chc": 3, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
+    "gestational_trophoblastic_disease": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 4, "cu_iud": 4, "barrier": 1, "lam": 1, "sterilization": 3},
     "hiv_high_risk": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 2, "cu_iud": 2, "barrier": 1, "lam": 1, "sterilization": 1},
     "hiv_mild_stage": {"chc": 1, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 2, "cu_iud": 2, "barrier": 1, "lam": 1, "sterilization": 2},
     "hiv_severe_stage": {"chc": 2, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 3, "cu_iud": 3, "barrier": 1, "lam": 1, "sterilization": 3},
@@ -860,8 +910,13 @@ def check_eligibility():
     if request.method == "OPTIONS":
         return "", 204
 
-    data = request.get_json(silent=True) or {}
+    data = json_body()
+    if not isinstance(request.get_json(silent=True) or {}, dict):
+        return jsonify({"detail": "Please send the condition ids as a JSON object."}), 422
+
     selected_ids = data.get("condition_ids") or []
+    if not isinstance(selected_ids, list) or not all(isinstance(c, str) for c in selected_ids):
+        return jsonify({"detail": "condition_ids must be a list of condition ids."}), 422
 
     valid_ids = {c["id"] for c in CONDITIONS}
     unknown = [cid for cid in selected_ids if cid not in valid_ids]

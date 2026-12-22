@@ -51,9 +51,9 @@ def test_chat_reply(make_user, client, fake_groq):
     assert fake_groq.calls[0]["model"] == chat_api.MODEL_NAME
 
 
-def test_chat_without_api_key_explains(make_user, client):
+def test_chat_without_api_key_is_a_friendly_error(make_user, client):
     user = make_user()
     chat_api._client = None
     r = client.post("/chat", json={"message": "hi"}, headers=bearer(user["token"]))
-    assert r.status_code == 500
-    assert "GROQ_API_KEY" in r.get_json()["detail"]
+    assert r.status_code == 503
+    assert "GROQ_API_KEY" not in r.get_json()["detail"]

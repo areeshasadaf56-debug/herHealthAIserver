@@ -20,7 +20,7 @@ import logging
 
 from flask import Blueprint, jsonify, request
 
-from auth_utils import require_auth
+from auth_utils import json_body, require_auth
 from premium import require_premium
 import chat_api
 
@@ -108,7 +108,7 @@ def insights():
     if request.method == "OPTIONS":
         return "", 204
 
-    body = request.get_json(silent=True) or {}
+    body = json_body()
     summary = body.get("summary")
     if not isinstance(summary, dict):
         return jsonify({"detail": "summary is required"}), 422
@@ -123,8 +123,9 @@ def insights():
 
     try:
         client = chat_api._get_client()
-    except RuntimeError as e:
-        return jsonify({"detail": str(e)}), 500
+    except RuntimeError:
+        log.exception("insights: the AI is not configured")
+        return jsonify({"detail": "Saheli couldn't look at your patterns just now. Please try again later."}), 503
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT + _language_line(language)},
