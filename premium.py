@@ -8,7 +8,9 @@ What the server enforces (so the app can't simply be patched around):
   * /insights (weekly "Saheli noticed")  -> Premium only (402).
   * /chat                                -> free accounts get
     FREE_CHAT_PER_DAY replies a day (429 once used up); Premium is
-    unlimited. A message that looks like a crisis is never blocked.
+    unlimited. A message that looks like a crisis is never refused: it
+    gets CRISIS_CHAT_EXTRA_PER_DAY more AI replies, and after those a
+    fixed reply with helplines that doesn't use the AI quota.
 
 What the app gates on its own (the work happens on the phone, but it
 asks GET /premium for the flag): the doctor report PDF, long-range
@@ -16,9 +18,10 @@ cycle trends.
 
 PAYMENTS ARE NOT LIVE. Premium is switched on in one of two ways:
   * POST /premium/demo -- a clearly labelled test switch, only when
-    PREMIUM_DEMO_ENABLED is "1" (the default while there is no real
-    billing). Set PREMIUM_DEMO_ENABLED=0 in production once payments
-    are real, so nobody can give themselves Premium for free.
+    PREMIUM_DEMO_ENABLED is "1". It is off by default, and while it is
+    on ANY signed-in user can give themselves Premium for free, so use
+    it for testing only. Turning it off also ends Premium that was
+    switched on this way.
   * POST /premium/verify_purchase -- the place a real store receipt
     (Google Play Billing, Apple App Store, or Stripe on the web) will be
     checked with the store's server API before calling grant(). It
@@ -49,8 +52,17 @@ def free_chat_per_day() -> int:
         return 15
 
 
+def crisis_chat_extra_per_day() -> int:
+    """AI replies a free account can still get for crisis messages after
+    the daily allowance is used up."""
+    try:
+        return max(0, int(os.environ.get("CRISIS_CHAT_EXTRA_PER_DAY", "10")))
+    except ValueError:
+        return 10
+
+
 def demo_enabled() -> bool:
-    return os.environ.get("PREMIUM_DEMO_ENABLED", "1") == "1"
+    return os.environ.get("PREMIUM_DEMO_ENABLED", "0") == "1"
 
 
 def _conn():
@@ -114,6 +126,8 @@ def status(user_id: str) -> dict:
     if row is not None:
         exp = row["expires_at"]
         active = exp is None or datetime.fromisoformat(exp) > _now()
+        if row["source"] == "demo" and not demo_enabled():
+            active = False
     return {
         "premium": active,
         "plan": row["plan"] if row and active else None,
@@ -209,10 +223,23 @@ def chats_used_today(user_id: str) -> int:
     return row["count"] if row else 0
 
 
-def chat_allowed(user_id: str, message: str) -> bool:
-    if is_premium(user_id) or looks_like_crisis(message):
-        return True
-    return chats_used_today(user_id) < free_chat_per_day()
+def chat_access(user_id: str, message: str) -> str:
+    """How /chat should answer this message:
+      "ai"      -- a normal AI reply.
+      "support" -- the fixed crisis reply, without calling the AI.
+      "limit"   -- refuse, today's free replies are used up.
+
+    Crisis messages get extra AI replies, but not endless ones: otherwise
+    adding one word to every message would skip the limit and use up the
+    AI quota everyone shares."""
+    if is_premium(user_id):
+        return "ai"
+    used, limit = chats_used_today(user_id), free_chat_per_day()
+    if used < limit:
+        return "ai"
+    if not looks_like_crisis(message):
+        return "limit"
+    return "ai" if used < limit + crisis_chat_extra_per_day() else "support"
 
 
 def record_chat(user_id: str) -> None:

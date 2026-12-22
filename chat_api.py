@@ -212,6 +212,30 @@ def _fallback_ack(language):
     return "Thanks for sharing that with me."
 
 
+# Sent without calling the AI, once a free account has used up its extra
+# crisis replies for the day (see premium.chat_access). The helplines are
+# the ones the app lists in lib/services/support_resources.dart. Keep the
+# "Befrienders Worldwide" wording: the app looks for it to leave this
+# reply out of the history it sends back.
+_SUPPORT_REPLY = {
+    "en": (
+        "I'm really glad you told me, and I'm sorry it feels this heavy. "
+        "You deserve support from a real person right now. If you are in "
+        "danger, please call your local emergency number or go to someone "
+        "you trust.\n\n"
+        "Umang (Pakistan): free, confidential helpline 0311 7786264\n"
+        "Befrienders Worldwide (befrienders.org) lists crisis lines by country."
+    ),
+    "ur": (
+        "مجھے خوشی ہے کہ آپ نے مجھے بتایا، اور افسوس ہے کہ سب کچھ اتنا بھاری لگ رہا ہے۔ "
+        "اس وقت آپ کو کسی حقیقی انسان کے ساتھ کی ضرورت ہے۔ اگر آپ خطرے میں ہیں تو "
+        "اپنے علاقے کے ہنگامی نمبر پر کال کریں یا کسی قابلِ اعتماد شخص کے پاس جائیں۔\n\n"
+        "اُمنگ (پاکستان): مفت اور رازدارانہ ہیلپ لائن 0311 7786264\n"
+        "Befrienders Worldwide (befrienders.org) ملک کے لحاظ سے بحرانی ہیلپ لائنز کی فہرست دیتا ہے۔"
+    ),
+}
+
+
 MAX_ATTACHMENT_CHARS = 6000  # keep extracted text from blowing up the prompt
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024  # decoded file size
 MAX_PDF_PAGES = 30  # stop a huge PDF from tying up the server
@@ -379,9 +403,18 @@ def chat():
         return jsonify({"detail": "message is required"}), 422
 
     # Free accounts get a few replies a day; Premium is unlimited. A
-    # message that sounds like a crisis always goes through.
-    if not premium.chat_allowed(g.current_user_id, user_message):
+    # message that sounds like a crisis is always answered.
+    access = premium.chat_access(g.current_user_id, user_message)
+    if access == "limit":
         return premium.chat_limit_response()
+    if access == "support":
+        return jsonify({
+            "reply": _SUPPORT_REPLY[language],
+            "profile_updates": None,
+            "suggested_tab": None,
+            "suggested_tab_reason": None,
+            "crisis_concern": True,
+        })
 
     try:
         client = _get_client()

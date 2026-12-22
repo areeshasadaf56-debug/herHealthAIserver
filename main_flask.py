@@ -8,8 +8,10 @@ Written directly in Flask (native WSGI) so it runs reliably on
 PythonAnywhere's free tier without needing an ASGI-to-WSGI bridge.
 
 Exposes a single POST endpoint /predict that accepts the 22 form
-fields (raw, human-readable values), applies the same scaling used
-during training, runs the model, and returns a prediction + probability.
+fields (raw, human-readable values), checks them, applies the same
+scaling used during training, runs the model, and returns a prediction +
+probability. The model lives in pcos_model.py and is loaded on the first
+check, so a broken model can't stop the rest of the server.
 
 Also registers two additional blueprints (added for the Health Profile
 diary + AI check-in feature):
@@ -43,11 +45,8 @@ accounts row. Required by Google Play's account deletion policy.
 """
 
 import os
-import json
 import secrets
 import sqlite3
-import joblib
-import numpy as np
 from flask import Flask, g, request, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from health_profile_api import health_profile_bp, delete_profile_for_user
@@ -65,19 +64,7 @@ from auth_utils import (
     require_auth,
 )
 import email_verification as ev
-
-APP_DEPLOYMENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_deployment")
-
-# ---- Load model, scaler, and metadata once at startup ----
-model = joblib.load(os.path.join(APP_DEPLOYMENT_DIR, "pcos_app_model.joblib"))
-scaler = joblib.load(os.path.join(APP_DEPLOYMENT_DIR, "pcos_app_scaler.joblib"))
-
-with open(os.path.join(APP_DEPLOYMENT_DIR, "model_metadata.json")) as f:
-    metadata = json.load(f)
-
-FEATURE_ORDER = metadata["feature_order"]
-CYCLE_ENCODING = metadata["categorical_encodings"]["Cycle(R/I)"]
-BINARY_ENCODING = metadata["categorical_encodings"]["binary_encoding"]
+import pcos_model
 
 # All 22 fields the Flutter app must send in the JSON body of /predict.
 # Note: "prg" holds the Progesterone value (ng/mL) -- the abbreviation
@@ -555,87 +542,10 @@ def add_cors_headers(response):
     return response
 
 
-def encode_binary(value: str, field_name: str) -> int:
-    """
-    Converts a 'Yes'/'No' string into the 1/0 the model expects.
-
-    Args:
-        value (str): 'Yes' or 'No' (case-insensitive).
-        field_name (str): name of the field, used only for error messages.
-
-    Returns:
-        int: 1 for Yes, 0 for No.
-    """
-    normalized = str(value).strip().capitalize()
-    if normalized not in BINARY_ENCODING:
-        raise ValueError(f"Field '{field_name}' must be 'Yes' or 'No', got '{value}'")
-    return BINARY_ENCODING[normalized]
-
-
-def encode_cycle(value: str) -> int:
-    """
-    Converts 'Regular'/'Irregular' into the 2/4 the model expects.
-
-    Args:
-        value (str): 'Regular' or 'Irregular' (case-insensitive).
-
-    Returns:
-        int: 2 for Regular, 4 for Irregular.
-    """
-    normalized = str(value).strip().capitalize()
-    if normalized not in CYCLE_ENCODING:
-        raise ValueError(f"cycle_regularity must be 'Regular' or 'Irregular', got '{value}'")
-    return CYCLE_ENCODING[normalized]
-
-
-def build_feature_vector(data: dict) -> np.ndarray:
-    """
-    Converts the incoming request dict into a feature vector in the
-    EXACT order the model was trained on (FEATURE_ORDER from metadata).
-
-    Args:
-        data (dict): validated request body (22 fields).
-
-    Returns:
-        numpy.ndarray: shape (1, 22), ready to be scaled and predicted on.
-    """
-    weight_kg = float(data["weight_kg"])
-    height_cm = float(data["height_cm"])
-    bmi = weight_kg / ((height_cm / 100) ** 2)
-
-    values_by_name = {
-        "Age (yrs)": float(data["age_yrs"]),
-        "BMI": bmi,
-        "Cycle(R/I)": encode_cycle(data["cycle_regularity"]),
-        "Cycle length(days)": float(data["cycle_length_days"]),
-        "PRL(ng/mL)": float(data["prl"]),
-        "Vit D3 (ng/mL)": float(data["vit_d3"]),
-        "PRG(ng/mL)": float(data["prg"]),
-        "RBS(mg/dl)": float(data["rbs"]),
-        "BP _Systolic (mmHg)": float(data["bp_systolic"]),
-        "BP _Diastolic (mmHg)": float(data["bp_diastolic"]),
-        "Follicle No. (L)": float(data["follicle_no_l"]),
-        "Follicle No. (R)": float(data["follicle_no_r"]),
-        "Avg. F size (L) (mm)": float(data["avg_f_size_l"]),
-        "Avg. F size (R) (mm)": float(data["avg_f_size_r"]),
-        "Endometrium (mm)": float(data["endometrium"]),
-        "Weight gain(Y/N)": encode_binary(data["weight_gain"], "weight_gain"),
-        "hair growth(Y/N)": encode_binary(data["hair_growth"], "hair_growth"),
-        "Skin darkening (Y/N)": encode_binary(data["skin_darkening"], "skin_darkening"),
-        "Hair loss(Y/N)": encode_binary(data["hair_loss"], "hair_loss"),
-        "Pimples(Y/N)": encode_binary(data["pimples"], "pimples"),
-        "Fast food (Y/N)": encode_binary(data["fast_food"], "fast_food"),
-        "Reg.Exercise(Y/N)": encode_binary(data["regular_exercise"], "regular_exercise"),
-    }
-
-    ordered_values = [values_by_name[feature_name] for feature_name in FEATURE_ORDER]
-    return np.array(ordered_values, dtype=float).reshape(1, -1)
-
-
 @app.route("/", methods=["GET"])
 def health_check():
     """Simple endpoint to confirm the API is running."""
-    return jsonify({"status": "ok", "model": metadata["model_name"]})
+    return jsonify({"status": "ok", "model": pcos_model.model_name()})
 
 
 @app.route("/predict", methods=["POST", "OPTIONS"])
@@ -665,24 +575,31 @@ def predict():
         return jsonify({"detail": f"Missing required field(s): {', '.join(missing)}"}), 422
 
     try:
-        feature_vector = build_feature_vector(data)
-    except (ValueError, TypeError) as exc:
+        model = pcos_model.get_model()
+    except pcos_model.ModelUnavailableError:
+        app.logger.exception("predict: the PCOS model could not be loaded")
+        return jsonify({
+            "detail": "The PCOS check isn't available right now. Please try again later."
+        }), 503
+
+    try:
+        features = model.feature_vector(data)
+    except ValueError as exc:
         return jsonify({"detail": str(exc)}), 422
 
     try:
-        scaled_vector = scaler.transform(feature_vector)
-        pred_class = model.predict(scaled_vector)[0]
-        pred_proba = model.predict_proba(scaled_vector)[0][1]  # probability of class 1 (PCOS)
+        has_pcos, probability = model.predict(features)
     except Exception:
         # Never leak model/library internals in the response.
+        app.logger.exception("predict: the PCOS model failed")
         return jsonify({
             "detail": "Could not process the prediction. Please check your inputs and try again."
         }), 500
 
     return jsonify({
-        "prediction": "PCOS Detected" if pred_class == 1 else "No PCOS Detected",
-        "pcos_probability": round(float(pred_proba), 4),
-        "model_used": metadata["model_name"],
+        "prediction": "PCOS Detected" if has_pcos else "No PCOS Detected",
+        "pcos_probability": round(probability, 4),
+        "model_used": model.name,
     })
 
 

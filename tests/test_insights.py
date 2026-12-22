@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import chat_api
+import premium
 from conftest import bearer
 
 SUMMARY = {
@@ -33,11 +34,10 @@ def _fake(monkeypatch, content=None, raises=False):
 
 
 @pytest.fixture
-def premium_user(make_user, client):
+def premium_user(make_user):
     def _make():
         user = make_user()
-        r = client.post("/premium/demo", json={"enabled": True}, headers=bearer(user["token"]))
-        assert r.status_code == 200 and r.get_json()["premium"] is True
+        premium.grant(user["user_id"], "monthly", "google_play")
         return user
 
     return _make
