@@ -1,8 +1,9 @@
 """
 auth_utils.py
 
-Shared session-token verification and rate limiting, used by
-main_flask.py, health_profile_api.py, and chat_api.py.
+Shared session-token verification, rate limiting and request parsing,
+used by main_flask.py, health_profile_api.py, chat_api.py,
+insights_api.py and premium.py.
 
 Split into its own module rather than living in main_flask.py because
 health_profile_api.py and chat_api.py are imported BY main_flask.py --
@@ -57,12 +58,34 @@ def _init_sessions_table():
         )
         """
     )
+    # Password reset and account deletion look sessions up by account.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS sessions_account_user_id ON sessions (account_user_id)"
+    )
     conn.commit()
     conn.close()
 
 
 # Run at import time, same pattern as health_profile_api.py's init_db().
 _init_sessions_table()
+
+
+# ---------------------------------------------------------------
+# Reading requests
+# ---------------------------------------------------------------
+
+def json_body() -> dict:
+    """The request's JSON object, or {} when the body is missing, isn't
+    valid JSON, or is some other JSON value (a list, text, a number)."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def text_field(data: dict, name: str) -> str:
+    """data[name] when it is text, otherwise "" -- so a wrongly typed
+    field is reported as missing instead of crashing the route."""
+    value = data.get(name)
+    return value if isinstance(value, str) else ""
 
 
 # ---------------------------------------------------------------
@@ -79,6 +102,13 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _now_iso() -> str:
+    """Now, in the exact format expires_at is stored in. SQLite's own
+    datetime('now') is written differently, and comparing the two as
+    text kept expired sessions alive until midnight UTC."""
+    return datetime.now(timezone.utc).isoformat()
+
+
 def issue_session(account_user_id: str) -> tuple[str, str]:
     """Creates and stores a new session token. Returns (token, expires_at_iso)."""
     token = secrets.token_urlsafe(32)
@@ -93,7 +123,7 @@ def issue_session(account_user_id: str) -> tuple[str, str]:
     )
     # Opportunistic cleanup -- piggybacks on every login instead of
     # needing a separate cron job for an app this size.
-    conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now')")
+    conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now_iso(),))
     conn.commit()
     conn.close()
     return token, expires_at_iso
@@ -107,8 +137,8 @@ def verify_token(token: str) -> str | None:
     conn = _get_connection()
     row = conn.execute(
         "SELECT account_user_id FROM sessions "
-        "WHERE token IN (?, ?) AND expires_at > datetime('now')",
-        (_hash_token(token), token),
+        "WHERE token IN (?, ?) AND expires_at > ?",
+        (_hash_token(token), token, _now_iso()),
     ).fetchone()
     conn.close()
     return row["account_user_id"] if row else None

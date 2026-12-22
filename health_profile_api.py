@@ -141,7 +141,12 @@ def save_profile(user_id):
         }), 422
 
     body["user_id"] = user_id
-    profile_json = json.dumps(body)
+    try:
+        profile_json = json.dumps(body, allow_nan=False)
+    except ValueError:
+        # Python accepts NaN and Infinity, but they aren't valid JSON:
+        # the app could never read the saved profile back.
+        return jsonify({"detail": "Profile contains an invalid number."}), 400
 
     if len(profile_json.encode("utf-8")) > MAX_PROFILE_BYTES:
         return jsonify({"detail": "Profile payload is too large."}), 413

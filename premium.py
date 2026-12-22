@@ -38,7 +38,7 @@ from functools import wraps
 
 from flask import Blueprint, g, jsonify, request
 
-from auth_utils import DB_PATH, require_auth
+from auth_utils import DB_PATH, json_body, require_auth
 
 premium_bp = Blueprint("premium", __name__)
 
@@ -199,16 +199,22 @@ def require_premium(f):
 
 
 # Someone in distress must always reach Saheli (and her support
-# resources), whatever her plan. Deliberately broad.
+# resources), whatever her plan. Deliberately broad. Covers English, Urdu
+# and Urdu typed in English letters; keep it in step with the app's list
+# in lib/services/safety_filter.dart.
 _CRISIS = re.compile(
-    r"suicid|kill myself|end my life|self[- ]?harm|hurt myself|want to die|"
-    r"don'?t want to live|خودکشی|خود کو نقصان|مرنا چاہتی|جینا نہیں",
+    r"suicid|\bkill(ing)? myself|end my life|end it all|self[- ]?harm|"
+    r"(hurt|harm)(ing)? myself|want to die|don'?t want to live|"
+    r"no reason to live|better off without me|"
+    r"خودکشی|خود کو نقصان|مرنا چاہت|جینا نہیں|اپنی جان لین|زندگی ختم کر|"
+    r"khud ?kushi|marna chaht|jeena nahi",
     re.IGNORECASE,
 )
 
 
 def looks_like_crisis(text: str) -> bool:
-    return bool(_CRISIS.search(text or ""))
+    # Phone keyboards type a curly apostrophe in "don't".
+    return bool(_CRISIS.search((text or "").replace("\u2019", "'")))
 
 
 def chats_used_today(user_id: str) -> int:
@@ -304,7 +310,7 @@ def premium_demo():
         return "", 204
     if not demo_enabled():
         return jsonify({"detail": "Demo Premium is turned off on this server."}), 403
-    body = request.get_json(silent=True) or {}
+    body = json_body()
     user_id = g.current_user_id
     if body.get("enabled"):
         plan = body.get("plan") if body.get("plan") in PLANS else "monthly"
