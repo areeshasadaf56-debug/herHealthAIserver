@@ -17,6 +17,9 @@ kept:
 * A deleted account stays in the older copies until they rotate out,
   normally after 7 days.
 
+* Once `HEALTH_DATA_KEY` is set, the health copies are encrypted and need
+  that key to be restored. See [ENCRYPTION.md](ENCRYPTION.md).
+
 ## Restoring a copy
 
 This replaces the live data with the data from that day. In a
