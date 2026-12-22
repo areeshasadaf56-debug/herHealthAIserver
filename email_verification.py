@@ -16,41 +16,32 @@ Codes are:
     guessing attacker's odds are 1 in 200,000 per emailed code.
 
 Sending:
-  * If SMTP_HOST is set, the code is emailed over SMTP (see
-    smtp_configured() for the env vars).
+  * If BREVO_API_KEY is set, the code is sent by Brevo, an email service
+    made for this (free for 300 emails a day). Setup: docs/EMAIL_SETUP.md.
+        os.environ["BREVO_API_KEY"] = "xkeysib-..."
+        os.environ["EMAIL_FROM"] = "<the sender address verified in Brevo>"
+    PythonAnywhere's free plan allows api.brevo.com. It is a plain HTTPS
+    call, because that plan only allows SMTP to Gmail.
+  * Otherwise, if SMTP_HOST is set, over SMTP (see smtp_configured() for
+    the env vars). This is how codes were sent from a Gmail account
+    before Brevo; it keeps working until BREVO_API_KEY is set.
   * Otherwise, if AUTH_DEV_MODE=1, the code is NOT emailed: it's printed
     to the server console and returned to the app as `dev_code` so the
     flow is testable without an inbox. Never set AUTH_DEV_MODE on the
     live server: it hands out codes to whoever asks.
-  * With neither, sending fails with a clear server-side error.
+  * With none of these, sending fails with a clear server-side error.
 
-Gmail setup (works on PythonAnywhere's free plan, which only allows
-outgoing SMTP to Gmail):
-  1. Turn on 2-Step Verification for the Gmail account, then create an
-     App Password at https://myaccount.google.com/apppasswords
-  2. Set these in the PythonAnywhere WSGI file, next to GROQ_API_KEY
-     (never commit them):
-         os.environ["SMTP_HOST"] = "smtp.gmail.com"
-         os.environ["SMTP_PORT"] = "587"
-         os.environ["SMTP_USERNAME"] = "<the gmail address>"
-         os.environ["SMTP_PASSWORD"] = "<the 16-character app password>"
-  3. Reload the web app.
-
-Who the email appears to come from:
-  * The display name is "Wellness Saheli" (override with SMTP_FROM_NAME),
-    so inboxes show the app's name instead of a bare address.
-  * The address is SMTP_FROM, or SMTP_USERNAME when that's unset. Gmail
-    always sends from the account you log in with (or one of its
-    verified "Send mail as" aliases), so to stop codes coming from a
-    personal address, create a separate Gmail account just for the app
-    (for example wellnesssaheli.app@gmail.com), make an App Password on
-    it, and use that account as SMTP_USERNAME / SMTP_PASSWORD.
+The display name is "Wellness Saheli", so inboxes show the app's name.
+Override it with EMAIL_FROM_NAME (Brevo) or SMTP_FROM_NAME (SMTP).
 """
 
+import json
 import os
 import secrets
 import smtplib
 import sqlite3
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
@@ -62,17 +53,19 @@ DB_PATH = os.path.join(os.environ.get("DB_DIR") or os.path.dirname(os.path.abspa
 
 DEFAULT_FROM_NAME = "Wellness Saheli"
 
+BREVO_URL = "https://api.brevo.com/v3/smtp/email"
+
 CODE_TTL_MINUTES = 10
 MAX_WRONG_ATTEMPTS = 5
 PURPOSES = ("signup", "reset")
 
 
 class EmailNotConfiguredError(Exception):
-    """Neither SMTP nor dev mode is configured."""
+    """Neither Brevo, SMTP nor dev mode is configured."""
 
 
 class EmailSendError(Exception):
-    """SMTP is configured but sending failed."""
+    """An email service is configured but sending failed."""
 
 
 def _get_connection():
@@ -107,6 +100,12 @@ init_codes_table()
 # Configuration
 # ---------------------------------------------------------------
 
+def brevo_configured() -> bool:
+    """BREVO_API_KEY is the switch. Also read: EMAIL_FROM (required, a
+    sender verified in Brevo) and EMAIL_FROM_NAME."""
+    return bool(os.environ.get("BREVO_API_KEY", "").strip())
+
+
 def smtp_configured() -> bool:
     """SMTP_HOST is the switch. Also read: SMTP_PORT (default 587),
     SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM (defaults to SMTP_USERNAME),
@@ -120,7 +119,7 @@ def dev_mode() -> bool:
 
 
 def can_send() -> bool:
-    return smtp_configured() or dev_mode()
+    return brevo_configured() or smtp_configured() or dev_mode()
 
 
 # ---------------------------------------------------------------
@@ -250,15 +249,54 @@ _BODIES = {
 def send_code(email: str, purpose: str, code: str) -> str | None:
     """Delivers the code. Returns the code itself only in dev mode
     (to be passed back as `dev_code`), otherwise None."""
+    subject = _SUBJECTS[purpose]
+    body = _BODIES[purpose].format(code=code, ttl=CODE_TTL_MINUTES)
+    if brevo_configured():
+        _send_brevo(email, subject, body)
+        return None
     if smtp_configured():
-        _send_smtp(email, _SUBJECTS[purpose], _BODIES[purpose].format(code=code, ttl=CODE_TTL_MINUTES))
+        _send_smtp(email, subject, body)
         return None
     if dev_mode():
         print(f"[AUTH_DEV_MODE] {purpose} code for {email}: {code}", flush=True)
         return code
     raise EmailNotConfiguredError(
-        "No email delivery configured: set SMTP_HOST (and friends) or AUTH_DEV_MODE=1 for local dev."
+        "No email delivery configured: set BREVO_API_KEY and EMAIL_FROM, or AUTH_DEV_MODE=1 for local dev."
     )
+
+
+def _send_brevo(to_addr: str, subject: str, body: str) -> None:
+    sender = os.environ.get("EMAIL_FROM", "").strip()
+    if not sender:
+        print("Brevo: EMAIL_FROM is not set; it must be the sender verified in Brevo", flush=True)
+        raise EmailSendError("EMAIL_FROM is not set")
+    name = os.environ.get("EMAIL_FROM_NAME", "").strip() or DEFAULT_FROM_NAME
+    request = urllib.request.Request(
+        BREVO_URL,
+        method="POST",
+        headers={
+            "api-key": os.environ["BREVO_API_KEY"].strip(),
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        data=json.dumps({
+            "sender": {"name": name, "email": sender},
+            "to": [{"email": to_addr}],
+            "subject": subject,
+            "textContent": body,
+        }).encode("utf-8"),
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20):
+            pass
+    except urllib.error.HTTPError as e:
+        # Brevo's own explanation (bad key, blocked IP, unknown sender...).
+        reason = e.read(500).decode("utf-8", "replace")
+        print(f"Brevo refused the email (HTTP {e.code}): {reason}", flush=True)
+        raise EmailSendError(f"Brevo answered HTTP {e.code}") from e
+    except (OSError, ValueError) as e:
+        print(f"Could not reach Brevo: {e!r}", flush=True)
+        raise EmailSendError(str(e)) from e
 
 
 def _from_header(configured: str) -> str:
