@@ -53,6 +53,7 @@ from health_profile_api import health_profile_bp, delete_profile_for_user
 from chat_api import chat_bp
 from insights_api import insights_bp
 from premium import premium_bp, delete_user as delete_premium_for_user
+import db_backup
 from auth_utils import (
     RateLimitError,
     check_rate_limit,
@@ -99,6 +100,9 @@ app.register_blueprint(health_profile_bp)
 app.register_blueprint(chat_bp)
 app.register_blueprint(insights_bp)
 app.register_blueprint(premium_bp)
+
+# Copies the databases to ~/backups once a day.
+db_backup.init_app(app)
 
 # ---- Simple on-server accounts store (SQLite) ----
 # Storing accounts here (instead of only on the phone) means a user's

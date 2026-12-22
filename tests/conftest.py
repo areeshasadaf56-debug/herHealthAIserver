@@ -15,6 +15,7 @@ import pytest
 
 _DB_DIR = tempfile.mkdtemp(prefix="herhealth-test-db-")
 os.environ["DB_DIR"] = _DB_DIR
+os.environ["BACKUP_DIR"] = os.path.join(_DB_DIR, "backups")
 os.environ["AUTH_DEV_MODE"] = "1"
 for _name in ("SMTP_HOST", "GROQ_API_KEY", "GROQ_MODEL"):
     os.environ.pop(_name, None)
