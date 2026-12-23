@@ -30,15 +30,21 @@ Wire this into main_flask.py with:
 Run once (or let init_db() below run automatically on import) to create
 the table on first use -- no separate migration step needed for this
 lightweight schema.
+
+Both JSON columns are encrypted when HEALTH_DATA_KEY is set: read and
+write them only through the _read_*/_write_* helpers below. See
+field_crypto.py and docs/ENCRYPTION.md.
 """
 
 import os
 import re
 import json
+import logging
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, g
 
+import field_crypto
 from auth_utils import require_auth
 
 # DB_DIR lets tests point every database at a temp folder; unset in production.
@@ -50,6 +56,20 @@ DB_PATH = os.path.join(
 MAX_PROFILE_BYTES = 300_000  # ~300 KB -- generous for the diary/profile JSON blob
 
 health_profile_bp = Blueprint("health_profile", __name__)
+log = logging.getLogger(__name__)
+
+# The encrypted column of each table (field_crypto.py).
+_ENCRYPTED_COLUMNS = {"health_profiles": "profile_json", "cycle_data": "cycle_json"}
+
+
+@health_profile_bp.errorhandler(field_crypto.CryptoError)
+def _crypto_error(error):
+    """Nothing was read or overwritten; the app keeps her data on the
+    phone and tries again later."""
+    log.error("Health data encryption problem: %s", error)
+    return jsonify({
+        "detail": "Your saved data isn't available right now. Please try again later."
+    }), 503
 
 
 def _get_connection():
@@ -82,6 +102,69 @@ def init_db():
     )
     conn.commit()
     conn.close()
+    encrypt_existing_data()
+
+
+def encrypt_existing_data() -> None:
+    """Encrypts the values that were stored as plain text before
+    HEALTH_DATA_KEY was set. All of them or none: if anything goes wrong
+    the database is left as it was and it is tried again at the next
+    start. Never raises."""
+    if not field_crypto.enabled():
+        log.warning("HEALTH_DATA_KEY is not set: health data is stored without encryption.")
+        return
+    conn = _get_connection()
+    try:
+        changed = 0
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for table, column in _ENCRYPTED_COLUMNS.items():
+                rows = conn.execute(f"SELECT user_id, {column} AS value FROM {table}").fetchall()
+                for row in rows:
+                    user_id, value = row["user_id"], row["value"]
+                    # Also proves the key fits the rows already encrypted.
+                    plain = field_crypto.decrypt(value, column, user_id)
+                    if field_crypto.is_encrypted(value):
+                        continue
+                    sealed = field_crypto.encrypt(plain, column, user_id)
+                    if field_crypto.decrypt(sealed, column, user_id) != plain:
+                        raise field_crypto.CryptoError("a value did not survive encryption")
+                    conn.execute(
+                        f"UPDATE {table} SET {column} = ? WHERE user_id = ?", (sealed, user_id)
+                    )
+                    changed += 1
+        if changed:
+            # SQLite leaves old text in unused parts of the file.
+            conn.execute("VACUUM")
+            log.warning("Encrypted %d stored health records.", changed)
+    except (field_crypto.CryptoError, sqlite3.Error):
+        log.exception("Could not encrypt the stored health data")
+    finally:
+        conn.close()
+
+
+def encryption_status() -> str:
+    """"on", "off" (no key set), or "error" (the key is wrong, or some
+    value isn't stored the way the setting says). Shown on the health
+    check page so the setup can be checked from a browser."""
+    wrong_kind = "NOT LIKE" if field_crypto.enabled() else "LIKE"
+    conn = _get_connection()
+    try:
+        for table, column in _ENCRYPTED_COLUMNS.items():
+            if conn.execute(
+                f"SELECT 1 FROM {table} WHERE {column} {wrong_kind} ? LIMIT 1",
+                (field_crypto.PREFIX + "%",),
+            ).fetchone():
+                return "error"
+            row = conn.execute(f"SELECT user_id, {column} AS value FROM {table} LIMIT 1").fetchone()
+            if row:
+                field_crypto.decrypt(row["value"], column, row["user_id"])
+        field_crypto.encrypt("", "", "")  # the key itself is usable
+    except (field_crypto.CryptoError, sqlite3.Error):
+        return "error"
+    finally:
+        conn.close()
+    return "on" if field_crypto.enabled() else "off"
 
 
 # Run at import time so the table exists as soon as main.py starts,
@@ -99,6 +182,30 @@ def _forbidden_unless_owner(user_id: str):
     return None
 
 
+def _read_profile(conn, user_id: str) -> str | None:
+    """The stored profile as JSON text, or None."""
+    row = conn.execute(
+        "SELECT profile_json FROM health_profiles WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    return field_crypto.decrypt(row["profile_json"], "profile_json", user_id) if row else None
+
+
+def _write_profile(conn, user_id: str, profile_json: str, updated_at: str) -> None:
+    # Raises if the stored copy can't be decrypted: with a wrong or missing
+    # key, saving must not replace data the right key could still open.
+    _read_profile(conn, user_id)
+    conn.execute(
+        """
+        INSERT INTO health_profiles (user_id, profile_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            profile_json = excluded.profile_json,
+            updated_at = excluded.updated_at
+        """,
+        (user_id, field_crypto.encrypt(profile_json, "profile_json", user_id), updated_at),
+    )
+
+
 @health_profile_bp.route("/profile/<user_id>", methods=["GET"])
 @require_auth
 def get_profile(user_id):
@@ -113,16 +220,15 @@ def get_profile(user_id):
         return forbidden
 
     conn = _get_connection()
-    row = conn.execute(
-        "SELECT profile_json FROM health_profiles WHERE user_id = ?",
-        (user_id,),
-    ).fetchone()
-    conn.close()
+    try:
+        profile_json = _read_profile(conn, user_id)
+    finally:
+        conn.close()
 
-    if row is None:
+    if profile_json is None:
         return jsonify({"detail": "No profile found for this user_id"}), 404
 
-    return jsonify(json.loads(row["profile_json"]))
+    return jsonify(json.loads(profile_json))
 
 
 @health_profile_bp.route("/profile/<user_id>", methods=["PUT"])
@@ -165,18 +271,11 @@ def save_profile(user_id):
     updated_at = datetime.now(timezone.utc).isoformat()
 
     conn = _get_connection()
-    conn.execute(
-        """
-        INSERT INTO health_profiles (user_id, profile_json, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
-            profile_json = excluded.profile_json,
-            updated_at = excluded.updated_at
-        """,
-        (user_id, profile_json, updated_at),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        with conn:
+            _write_profile(conn, user_id, profile_json, updated_at)
+    finally:
+        conn.close()
 
     return jsonify({"status": "ok", "user_id": user_id, "updated_at": updated_at})
 
@@ -307,10 +406,13 @@ def _read_cycle(conn, user_id: str):
     row = conn.execute(
         "SELECT cycle_json FROM cycle_data WHERE user_id = ?", (user_id,)
     ).fetchone()
-    return json.loads(row["cycle_json"]) if row else None
+    if row is None:
+        return None
+    return json.loads(field_crypto.decrypt(row["cycle_json"], "cycle_json", user_id))
 
 
 def _write_cycle(conn, user_id: str, cycle: dict) -> None:
+    cycle_json = field_crypto.encrypt(json.dumps(cycle), "cycle_json", user_id)
     conn.execute(
         """
         INSERT INTO cycle_data (user_id, cycle_json, updated_at)
@@ -319,7 +421,7 @@ def _write_cycle(conn, user_id: str, cycle: dict) -> None:
             cycle_json = excluded.cycle_json,
             updated_at = excluded.updated_at
         """,
-        (user_id, json.dumps(cycle), datetime.now(timezone.utc).isoformat()),
+        (user_id, cycle_json, datetime.now(timezone.utc).isoformat()),
     )
 
 

@@ -37,7 +37,7 @@ EMAIL VERIFICATION + PASSWORD RESET: new accounts must confirm a
 before /signin will issue a token; until then /signin answers 403
 {"needs_verification": true}. /reset_password requires a valid,
 unexpired, single-use code for purpose "reset". Codes live in
-email_verification.py; see its docstring for SMTP / AUTH_DEV_MODE setup.
+email_verification.py; see its docstring for Brevo / SMTP / AUTH_DEV_MODE setup.
 
 ACCOUNT DELETION: DELETE /account (Bearer token required) permanently
 removes the signed-in account and everything tied to it: the health
@@ -52,7 +52,7 @@ import sqlite3
 from flask import Flask, g, request, jsonify
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash, check_password_hash
-from health_profile_api import health_profile_bp, delete_profile_for_user
+from health_profile_api import health_profile_bp, delete_profile_for_user, encryption_status
 from chat_api import chat_bp
 from insights_api import insights_bp
 from premium import premium_bp, delete_user as delete_premium_for_user
@@ -354,7 +354,7 @@ def verify_email_request():
     account exists and is unverified; "reset": the account exists), but
     the response is the same generic {"status": "ok"} either way, so this
     can't be used to find out which emails are registered.
-    In AUTH_DEV_MODE (local dev only, no SMTP) the response also carries
+    In AUTH_DEV_MODE (local dev only, no email service) the response also carries
     {"dev_code": "123456"}."""
     if request.method == "OPTIONS":
         return "", 204
@@ -375,7 +375,7 @@ def verify_email_request():
         return jsonify({"detail": e.detail}), 429
 
     if not ev.can_send():
-        app.logger.error("verify_email/request: no SMTP_HOST and AUTH_DEV_MODE is off")
+        app.logger.error("verify_email/request: no email service is set up (BREVO_API_KEY or SMTP_HOST)")
         return jsonify({
             "detail": "We can't send emails right now. Please try again later."
         }), 503
@@ -599,7 +599,11 @@ def add_cors_headers(response):
 @app.route("/", methods=["GET"])
 def health_check():
     """Simple endpoint to confirm the API is running."""
-    return jsonify({"status": "ok", "model": pcos_model.model_name()})
+    return jsonify({
+        "status": "ok",
+        "model": pcos_model.model_name(),
+        "health_data_encryption": encryption_status(),
+    })
 
 
 @app.route("/predict", methods=["POST", "OPTIONS"])
