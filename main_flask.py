@@ -15,7 +15,8 @@ check, so a broken model can't stop the rest of the server.
 
 Also registers two additional blueprints (added for the Health Profile
 diary + AI check-in feature):
-    - health_profile_bp: /profile/<user_id> diary storage endpoints
+    - health_profile_bp: /profile/<user_id> diary storage and /cycle
+      period date endpoints
     - chat_bp: /chat AI check-in endpoint
 
 Both live as flat files in this same folder (health_profile_api.py,
@@ -520,7 +521,8 @@ def delete_account():
     The account is taken from the session token, never from the request,
     so a caller can only ever delete their own account.
 
-    Removes: the synced health profile (health_profiles.db), every
+    Removes: the synced health profile and period dates
+    (health_profiles.db), every
     session for the account (so all devices are signed out), any pending
     verification / reset codes for its email, and the accounts row.
     The /chat endpoint stores nothing server-side, so there is nothing
