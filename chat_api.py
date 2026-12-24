@@ -416,6 +416,14 @@ def _diary_context(profile_context) -> str:
     )
 
 
+def ai_flag(value) -> bool:
+    """A yes/no value from the AI, which sometimes sends it as text:
+    "false" must not count as yes."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "no", "0", "none", "null")
+    return bool(value)
+
+
 def _read_tool_calls(tool_calls) -> dict:
     """Combines every record_checkin_insights call in one reply. A safety
     flag set by any of them stays set."""
@@ -437,7 +445,7 @@ def _read_tool_calls(tool_calls) -> dict:
         if not isinstance(data, dict):
             continue
         for flag in ("crisis_concern", "medical_emergency_concern"):
-            result[flag] = bool(data.pop(flag, False)) or result[flag]
+            result[flag] = ai_flag(data.pop(flag, False)) or result[flag]
         tab, reason = data.pop("suggested_tab", None), data.pop("suggested_tab_reason", None)
         if tab in SUGGESTED_TABS:
             result["suggested_tab"] = tab

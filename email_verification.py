@@ -35,6 +35,7 @@ The display name is "Wellness Saheli", so inboxes show the app's name.
 Override it with EMAIL_FROM_NAME (Brevo) or SMTP_FROM_NAME (SMTP).
 """
 
+import http.client
 import json
 import os
 import secrets
@@ -294,7 +295,7 @@ def _send_brevo(to_addr: str, subject: str, body: str) -> None:
         reason = e.read(500).decode("utf-8", "replace")
         print(f"Brevo refused the email (HTTP {e.code}): {reason}", flush=True)
         raise EmailSendError(f"Brevo answered HTTP {e.code}") from e
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         print(f"Could not reach Brevo: {e!r}", flush=True)
         raise EmailSendError(str(e)) from e
 
@@ -313,7 +314,6 @@ def _from_header(configured: str) -> str:
 
 def _send_smtp(to_addr: str, subject: str, body: str) -> None:
     host = os.environ["SMTP_HOST"].strip()
-    port = int(os.environ.get("SMTP_PORT", "587"))
     username = os.environ.get("SMTP_USERNAME", "")
     password = os.environ.get("SMTP_PASSWORD", "")
     from_header = _from_header(os.environ.get("SMTP_FROM", "") or username)
@@ -326,6 +326,7 @@ def _send_smtp(to_addr: str, subject: str, body: str) -> None:
     msg.set_content(body)
 
     try:
+        port = int(os.environ.get("SMTP_PORT", "587"))  # ValueError if mistyped
         if use_ssl:
             server = smtplib.SMTP_SSL(host, port, timeout=20)
         else:
@@ -335,7 +336,7 @@ def _send_smtp(to_addr: str, subject: str, body: str) -> None:
             if username:
                 server.login(username, password)
             server.send_message(msg)
-    except (smtplib.SMTPException, OSError) as e:
+    except (smtplib.SMTPException, OSError, ValueError) as e:
         print(f"SMTP send to {to_addr} failed: {e!r}", flush=True)
         raise EmailSendError(str(e)) from e
 
