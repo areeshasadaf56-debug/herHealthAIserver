@@ -38,7 +38,7 @@ from functools import wraps
 
 from flask import Blueprint, g, jsonify, request
 
-from auth_utils import DB_PATH, json_body, require_auth
+from auth_utils import DB_PATH, json_body, require_auth, text_field
 
 premium_bp = Blueprint("premium", __name__)
 
@@ -206,7 +206,7 @@ _CRISIS = re.compile(
     r"suicid|\bkill(ing)? myself|end my life|end it all|self[- ]?harm|"
     r"(hurt|harm)(ing)? myself|want to die|don'?t want to live|"
     r"no reason to live|better off without me|"
-    r"خودکشی|خود کو نقصان|مرنا چاہت|جینا نہیں|اپنی جان لین|زندگی ختم کر|"
+    r"خود[ \u200c]?کشی|خود کو نقصان|مرنا چاہت|جینا نہیں|اپنی جان لین|زندگی ختم کر|"
     r"khud ?kushi|marna chaht|jeena nahi",
     re.IGNORECASE,
 )
@@ -313,7 +313,9 @@ def premium_demo():
     body = json_body()
     user_id = g.current_user_id
     if body.get("enabled"):
-        plan = body.get("plan") if body.get("plan") in PLANS else "monthly"
+        plan = text_field(body, "plan")
+        if plan not in PLANS:
+            plan = "monthly"
         grant(user_id, plan, "demo")
     else:
         revoke(user_id)

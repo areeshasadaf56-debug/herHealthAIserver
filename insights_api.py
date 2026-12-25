@@ -66,8 +66,11 @@ def _parse(content):
         return None
     if not isinstance(data, dict):
         return None
+    raw_items = data.get("insights")
+    if not isinstance(raw_items, list):
+        return None
     items = []
-    for item in data.get("insights") or []:
+    for item in raw_items:
         if not isinstance(item, dict):
             continue
         title = str(item.get("title") or "").strip()
@@ -80,7 +83,7 @@ def _parse(content):
     return {
         "headline": str(data.get("headline") or "").strip()[:120],
         "insights": items[:4],
-        "see_doctor": bool(data.get("see_doctor")),
+        "see_doctor": chat_api.ai_flag(data.get("see_doctor")),
         "see_doctor_reason": str(reason).strip()[:300] if reason else None,
     }
 

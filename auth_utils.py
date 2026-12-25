@@ -85,7 +85,13 @@ def text_field(data: dict, name: str) -> str:
     """data[name] when it is text, otherwise "" -- so a wrongly typed
     field is reported as missing instead of crashing the route."""
     value = data.get(name)
-    return value if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""  # half an emoji: can't be stored or hashed
+    return value
 
 
 # ---------------------------------------------------------------

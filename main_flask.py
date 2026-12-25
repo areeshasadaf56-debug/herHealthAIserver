@@ -157,6 +157,12 @@ def _init_accounts_table() -> None:
             "ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
         )
         conn.execute("UPDATE accounts SET email_verified = 1")
+    if "password_replaced" not in existing_cols:
+        # 1 while an unverified account's password isn't the first one it
+        # was signed up with (see verify_email_confirm).
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN password_replaced INTEGER NOT NULL DEFAULT 0"
+        )
 
     # Backfill any pre-existing accounts that don't have a user_id yet.
     rows = conn.execute(
@@ -204,6 +210,21 @@ def is_valid_email(email: str) -> bool:
 _DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(8))
 
 
+def _code_field(data: dict) -> str:
+    """The emailed code, which may arrive as text or as a number."""
+    value = data.get("code")
+    return str(value) if type(value) is int else text_field(data, "code")
+
+
+def _password_problem(password: str) -> str | None:
+    """Why this can't be used as a password, or None if it can."""
+    if len(password) > MAX_PASSWORD_CHARS:
+        return f"Password must be at most {MAX_PASSWORD_CHARS} characters."
+    if len(password) < 6:
+        return "Password must be at least 6 characters."
+    return None
+
+
 def _client_key() -> str:
     """Best-effort client identifier for rate limiting."""
     return client_ip()
@@ -238,11 +259,9 @@ def signup():
     if len(name) > MAX_NAME_CHARS:
         return jsonify({"detail": f"Name must be at most {MAX_NAME_CHARS} characters."}), 422
 
-    if len(password) > MAX_PASSWORD_CHARS:
-        return jsonify({"detail": f"Password must be at most {MAX_PASSWORD_CHARS} characters."}), 422
-
-    if len(password) < 6:
-        return jsonify({"detail": "Password must be at least 6 characters."}), 422
+    problem = _password_problem(password)
+    if problem:
+        return jsonify({"detail": problem}), 422
 
     conn = get_db()
     try:
@@ -251,13 +270,24 @@ def signup():
         # new sign-up replace its name/password -- otherwise anyone could
         # squat an email address by signing up with it first. One
         # statement, so two sign-ups at the same moment can't collide.
+        # The newer password may be a stranger's, so password_replaced
+        # records the change for /verify_email/confirm.
+        earlier = conn.execute(
+            "SELECT password_hash FROM accounts WHERE email = ?", (email,)
+        ).fetchone()
+        unchanged = earlier is not None and check_password_hash(earlier[0], password)
         conn.execute(
             "INSERT INTO accounts (email, password_hash, name, user_id, email_verified) "
             "VALUES (?, ?, ?, ?, 0) "
             "ON CONFLICT(email) DO UPDATE SET "
-            "password_hash = excluded.password_hash, name = excluded.name "
+            "password_hash = excluded.password_hash, name = excluded.name, "
+            "password_replaced = CASE WHEN accounts.password_hash = ? "
+            "THEN accounts.password_replaced ELSE 1 END "
             "WHERE email_verified = 0",
-            (email, generate_password_hash(password), name, secrets.token_hex(16)),
+            (
+                email, generate_password_hash(password), name, secrets.token_hex(16),
+                earlier[0] if unchanged else None,
+            ),
         )
         conn.commit()
         user_id, verified = conn.execute(
@@ -407,9 +437,14 @@ def verify_email_request():
 
 @app.route("/verify_email/confirm", methods=["POST", "OPTIONS"])
 def verify_email_confirm():
-    """Checks a code. Body: {email, purpose, code}.
+    """Checks a code. Body: {email, purpose, code, password (optional)}.
     purpose "signup": consumes the code, marks the email verified and
     returns the account's first session: {name, user_id, token, expires_at}.
+    `password` (signup only) is the one she signed up with. The code
+    proves the mailbox is hers, but anyone could have signed up with her
+    address again meanwhile and left their own password on the account.
+    So hers is stored when it is sent; when it isn't, a password that was
+    replaced stops working and she sets a new one with "Forgot password".
     purpose "reset": only checks the code (it is consumed later by
     /reset_password) and returns {"status": "ok"}."""
     if request.method == "OPTIONS":
@@ -418,9 +453,16 @@ def verify_email_confirm():
     data = json_body()
     email = normalize_email(text_field(data, "email"))
     purpose = _parse_purpose(data)
-    code = str(data.get("code") or "")
+    code = _code_field(data)
     if not email or purpose is None or not code:
         return jsonify({"detail": "Email, purpose, and code are required."}), 422
+
+    password = None
+    if purpose == "signup" and data.get("password") is not None:
+        password = text_field(data, "password")
+        problem = _password_problem(password)
+        if problem:
+            return jsonify({"detail": problem}), 422
 
     try:
         check_rate_limit(f"vconf-ip:{_client_key()}", max_attempts=30, window_seconds=900)
@@ -446,7 +488,20 @@ def verify_email_confirm():
         ).fetchone()
         if row is None:
             return invalid
-        conn.execute("UPDATE accounts SET email_verified = 1 WHERE email = ?", (email,))
+        if password is not None:
+            conn.execute(
+                "UPDATE accounts SET password_hash = ?, password_replaced = 0, "
+                "email_verified = 1 WHERE email = ?",
+                (generate_password_hash(password), email),
+            )
+        else:
+            # An empty hash matches no password.
+            conn.execute(
+                "UPDATE accounts SET email_verified = 1, password_replaced = 0, "
+                "password_hash = CASE WHEN password_replaced THEN '' ELSE password_hash END "
+                "WHERE email = ?",
+                (email,),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -468,7 +523,7 @@ def reset_password():
 
     data = json_body()
     email = normalize_email(text_field(data, "email"))
-    code = str(data.get("code") or "")
+    code = _code_field(data)
     new_password = text_field(data, "new_password")
 
     try:
@@ -479,11 +534,9 @@ def reset_password():
     if not email or not code:
         return jsonify({"detail": "Email and the 6-digit code are required."}), 422
 
-    if not new_password or len(new_password) < 6:
-        return jsonify({"detail": "Password must be at least 6 characters."}), 422
-
-    if len(new_password) > MAX_PASSWORD_CHARS:
-        return jsonify({"detail": f"Password must be at most {MAX_PASSWORD_CHARS} characters."}), 422
+    problem = _password_problem(new_password)
+    if problem:
+        return jsonify({"detail": problem}), 422
 
     if not ev.check_code(email, "reset", code, consume=True):
         return jsonify({
@@ -497,7 +550,8 @@ def reset_password():
         ).fetchone()
         if row is not None:
             conn.execute(
-                "UPDATE accounts SET password_hash = ?, email_verified = 1 WHERE email = ?",
+                "UPDATE accounts SET password_hash = ?, password_replaced = 0, "
+                "email_verified = 1 WHERE email = ?",
                 (generate_password_hash(new_password), email),
             )
             conn.commit()
@@ -777,18 +831,18 @@ CONDITIONS = [
 # condition_id -> { method_id: category }
 ELIGIBILITY_MATRIX = {
     # ---- Original 18 ----
-    "smoking_35_plus": {"chc": 3, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
+    "smoking_35_plus": {"chc": 4, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "obesity_bmi30": {"chc": 2, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "multiple_cvd_risk": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 3},
     "hypertension_controlled": {"chc": 3, "pop": 1, "inj": 2, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "hypertension_uncontrolled": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 3},
     "vte_history": {"chc": 4, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
-    "migraine_no_aura": {"chc": 2, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
+    "migraine_no_aura": {"chc": 3, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
     "migraine_with_aura": {"chc": 4, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
     "diabetes_no_vascular": {"chc": 2, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "diabetes_with_vascular": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 2, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 3},
-    "breastfeeding_lt6weeks": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 1, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 1},
-    "postpartum_non_breastfeeding": {"chc": 3, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 2, "cu_iud": 2, "barrier": 1, "lam": 4, "sterilization": 1},
+    "breastfeeding_lt6weeks": {"chc": 4, "pop": 2, "inj": 3, "imp": 2, "lng_iud": 3, "cu_iud": 3, "barrier": 1, "lam": 1, "sterilization": 1},
+    "postpartum_non_breastfeeding": {"chc": 4, "pop": 1, "inj": 1, "imp": 1, "lng_iud": 3, "cu_iud": 3, "barrier": 1, "lam": 4, "sterilization": 1},
     "current_breast_cancer": {"chc": 4, "pop": 4, "inj": 4, "imp": 4, "lng_iud": 4, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "past_breast_cancer_5yrs": {"chc": 3, "pop": 3, "inj": 3, "imp": 3, "lng_iud": 3, "cu_iud": 1, "barrier": 1, "lam": 1, "sterilization": 2},
     "cervical_cancer_awaiting_treatment": {"chc": 2, "pop": 2, "inj": 2, "imp": 2, "lng_iud": 4, "cu_iud": 4, "barrier": 1, "lam": 1, "sterilization": 3},
