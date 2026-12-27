@@ -123,6 +123,18 @@ def can_send() -> bool:
     return brevo_configured() or smtp_configured() or dev_mode()
 
 
+def service_status() -> str:
+    """What send_code() uses: "brevo", "smtp", "dev" or "off", or "error"
+    when Brevo is on without a sender address. Shown on the health check
+    page. It reads the settings only; whether an email arrives has to be
+    tried."""
+    if brevo_configured():
+        return "brevo" if os.environ.get("EMAIL_FROM", "").strip() else "error"
+    if smtp_configured():
+        return "smtp"
+    return "dev" if dev_mode() else "off"
+
+
 # ---------------------------------------------------------------
 # Codes
 # ---------------------------------------------------------------

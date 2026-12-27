@@ -79,3 +79,18 @@ def test_missing_sender_address_is_explained_in_the_log(client, brevo, monkeypat
     assert request_code(client).status_code == 502
     assert "EMAIL_FROM" in capfd.readouterr().out
     assert brevo.calls == []
+
+
+@pytest.mark.parametrize("settings, expected", [
+    ({"BREVO_API_KEY": "k", "EMAIL_FROM": "a@example.com", "SMTP_HOST": "h"}, "brevo"),
+    ({"BREVO_API_KEY": "k", "SMTP_HOST": "h"}, "error"),
+    ({"SMTP_HOST": "h", "AUTH_DEV_MODE": "1"}, "smtp"),
+    ({"AUTH_DEV_MODE": "1"}, "dev"),
+    ({}, "off"),
+])
+def test_health_check_names_the_email_service(client, monkeypatch, settings, expected):
+    for name in ("BREVO_API_KEY", "EMAIL_FROM", "SMTP_HOST", "AUTH_DEV_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    assert client.get("/").get_json()["email_service"] == expected
