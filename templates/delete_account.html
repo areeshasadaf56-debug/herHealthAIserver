@@ -1,0 +1,45 @@
+{% extends "legal_base.html" %}
+{% block title %}Delete your account{% endblock %}
+{% block content %}
+<h1>Delete your Wellness Saheli account</h1>
+<p class="meta">Deleting is permanent. The account can't be brought back.</p>
+
+<div class="box">
+  <strong>In the app</strong>
+  <ol>
+    <li>Open Wellness Saheli and sign in.</li>
+    <li>Go to <strong>Settings → Data &amp; Privacy</strong>.</li>
+    <li>Under <strong>Your Data on the Server</strong>, tap
+      <strong>Delete my account permanently</strong> and confirm.</li>
+  </ol>
+</div>
+
+{% if contact_email %}
+<h2>If you can't open the app</h2>
+<p>Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> from the address you signed up
+with, with the subject “Delete my account”. We will check that the account is yours and delete it within
+30 days.</p>
+{% endif %}
+
+<h2>What is deleted</h2>
+<ul>
+  <li>Your account: name, email and password hash.</li>
+  <li>Every signed-in session, on every device.</li>
+  <li>The server's copy of your health data: profile, period dates, daily logs, diary, check results
+    and chat history.</li>
+  <li>The app's data on the phone you delete from.</li>
+</ul>
+
+<h2>What stays for a while</h2>
+<ul>
+  <li>The server's daily backups keep a copy until newer ones replace it, normally within about a
+    week.</li>
+  <li>Another phone that used the account keeps its own copy until you remove the app from it.</li>
+</ul>
+
+<h2>Only want to delete your health data?</h2>
+<p>In the same place, <strong>Delete my data from the server</strong> erases your health data and keeps
+your account.</p>
+
+<p>See also our <a href="{{ url_for('legal.privacy') }}">Privacy Policy</a>.</p>
+{% endblock %}
