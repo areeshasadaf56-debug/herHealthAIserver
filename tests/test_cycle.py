@@ -42,6 +42,7 @@ def test_saved_dates_come_back(client, make_user):
         "starts": {"2026-01-05": on(100), "2026-02-02": on(200)},
         "cycle_length": {"value": 29, "at": 200},
         "period_length": {"value": 6, "at": 100},
+        "logs": {},
     }
     assert put(client, user, **body).get_json() == body
     assert get(client, user).get_json() == body
@@ -159,3 +160,81 @@ def test_phones_saving_at_the_same_moment_lose_nothing(make_user):
         t.join()
     assert codes == [200] * 10
     assert sorted(get(main_flask.app.test_client(), user).get_json()["starts"]) == days
+
+
+# --- Daily logs: symptoms, moods and flow ---
+
+
+def mark(value, at):
+    return {"value": value, "at": at}
+
+
+def test_daily_logs_come_back(client, make_user):
+    user = make_user()
+    logs = {"2026-01-05": {
+        "mood": mark("Happy", 10), "symptoms": mark(["Cramps", "تھکن"], 11), "flow": mark("Light", 12),
+    }}
+    assert put(client, user, logs=logs).get_json()["logs"] == logs
+    assert get(client, user).get_json()["logs"] == logs
+
+
+def test_parts_of_one_day_from_two_phones_are_combined(client, make_user):
+    user = make_user()
+    put(client, user, logs={"2026-01-05": {"mood": mark("Happy", 10)}})
+    merged = put(client, user, logs={"2026-01-05": {
+        "mood": mark("Sad", 5), "flow": mark("Heavy", 5)}}).get_json()["logs"]
+    assert merged == {"2026-01-05": {"mood": mark("Happy", 10), "flow": mark("Heavy", 5)}}
+
+
+def test_a_cleared_mood_stays_cleared(client, make_user):
+    user = make_user()
+    put(client, user, logs={"2026-01-05": {"mood": mark("Happy", 10)}})
+    put(client, user, logs={"2026-01-05": {"mood": mark(None, 20)}})
+    merged = put(client, user, logs={"2026-01-05": {"mood": mark("Happy", 10)}}).get_json()
+    assert merged["logs"]["2026-01-05"]["mood"] == mark(None, 20)
+
+
+def test_an_older_app_does_not_erase_the_logs(client, make_user):
+    user = make_user()
+    put(client, user, logs={"2026-01-05": {"mood": mark("Happy", 10)}})
+    merged = put(client, user, starts={"2026-01-05": on(1)}).get_json()
+    assert merged["logs"] == {"2026-01-05": {"mood": mark("Happy", 10)}}
+
+
+def test_data_saved_before_logs_existed_still_works(client, make_user):
+    user = make_user()
+    old = {"starts": {"2026-01-05": on(1)}, "cycle_length": None, "period_length": None}
+    conn = health_profile_api._get_connection()
+    with conn:
+        health_profile_api._write_cycle(conn, user["user_id"], old)
+    conn.close()
+    merged = put(client, user, logs={"2026-01-06": {"flow": mark("Light", 1)}}).get_json()
+    assert merged["starts"] == old["starts"]
+    assert list(merged["logs"]) == ["2026-01-06"]
+
+
+def test_logs_that_cannot_be_stored_are_left_out(client, make_user):
+    logs = {
+        "2026-01-05": {"mood": mark("x" * 61, 1), "flow": mark("Light", 1)},
+        "2026-01-06": {"symptoms": mark(["a"] * 51, 1)},
+        "2026-01-07": {"symptoms": mark("Cramps", 1), "mood": mark(7, 1)},
+        "2999-01-01": {"mood": mark("Happy", 1)},
+        "2026-01-08": {"other": mark("Happy", 1)},
+    }
+    r = put(client, make_user(), logs=logs)
+    assert r.status_code == 200
+    assert r.get_json()["logs"] == {"2026-01-05": {"flow": mark("Light", 1)}}
+
+
+@pytest.mark.parametrize("logs", [
+    [], {"2026-01-05": []}, {"2026-01-05": {"mood": "Happy"}},
+    {"2026-01-05": {"mood": {"value": "Happy"}}},
+])
+def test_malformed_logs_are_refused(client, make_user, logs):
+    assert put(client, make_user(), logs=logs).status_code == 400
+
+
+def test_too_many_log_days_are_refused(client, make_user, monkeypatch):
+    monkeypatch.setattr(health_profile_api, "MAX_LOG_DAYS", 1)
+    logs = {d: {"mood": mark("Happy", 1)} for d in ("2026-01-05", "2026-01-06")}
+    assert put(client, make_user(), logs=logs).status_code == 413

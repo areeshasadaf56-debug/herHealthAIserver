@@ -32,7 +32,8 @@ def _clean_state():
     conn = sqlite3.connect(os.path.join(_DB_DIR, "accounts.db"))
     with conn:
         for table in (
-            "accounts", "sessions", "verification_codes", "premium", "chat_usage"
+            "accounts", "sessions", "verification_codes", "premium", "chat_usage",
+            "rate_limits",
         ):
             conn.execute(f"DELETE FROM {table}")
     conn.close()
@@ -41,7 +42,6 @@ def _clean_state():
         conn.execute("DELETE FROM health_profiles")
         conn.execute("DELETE FROM cycle_data")
     conn.close()
-    auth_utils._attempts.clear()
     yield
 
 

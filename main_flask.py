@@ -195,6 +195,7 @@ def normalize_email(email: str) -> str:
 MAX_EMAIL_CHARS = 254  # the longest address mail servers accept
 MAX_NAME_CHARS = 100
 MAX_PASSWORD_CHARS = 200
+MIN_PASSWORD_CHARS = 8
 
 _EMAIL = re.compile(r"[^\s@]+@[^\s@.]+(\.[^\s@.]+)+")
 
@@ -217,11 +218,12 @@ def _code_field(data: dict) -> str:
 
 
 def _password_problem(password: str) -> str | None:
-    """Why this can't be used as a password, or None if it can."""
+    """Why this can't be chosen as a new password, or None if it can.
+    Not used at sign-in, so older, shorter passwords keep working."""
     if len(password) > MAX_PASSWORD_CHARS:
         return f"Password must be at most {MAX_PASSWORD_CHARS} characters."
-    if len(password) < 6:
-        return "Password must be at least 6 characters."
+    if len(password) < MIN_PASSWORD_CHARS:
+        return f"Password must be at least {MIN_PASSWORD_CHARS} characters."
     return None
 
 
