@@ -659,6 +659,7 @@ def health_check():
         "status": "ok",
         "model": pcos_model.model_name(),
         "health_data_encryption": encryption_status(),
+        "email_service": ev.service_status(),
     })
 
 
