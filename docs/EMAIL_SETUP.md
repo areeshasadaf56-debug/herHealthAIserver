@@ -28,9 +28,13 @@ using the old SMTP (Gmail) settings, so nothing stops working meanwhile.
    ```
 
    Save, then press **Reload** on the Web tab.
-7. **Test it:** in the app tap *Forgot password* and ask for a code. Check
+7. **Check the setting.** Open the server's address in a browser. It should
+   say `"email_service": "brevo"`. If it says `smtp`, the server still uses
+   the old Gmail settings: `BREVO_API_KEY` is missing. If it says `error`,
+   `EMAIL_FROM` is missing.
+8. **Test it:** in the app tap *Forgot password* and ask for a code. Check
    the spam folder too.
-8. When it works, delete the `SMTP_...` lines from the WSGI file and delete
+9. When it works, delete the `SMTP_...` lines from the WSGI file and delete
    the old App Password at <https://myaccount.google.com/apppasswords>.
 
 If no email comes, open the *Server log* on the Web tab and look for a line
