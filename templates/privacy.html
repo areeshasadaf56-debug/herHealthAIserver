@@ -1,0 +1,105 @@
+{% extends "legal_base.html" %}
+{% block title %}Privacy Policy{% endblock %}
+{% block content %}
+<h1>Privacy Policy</h1>
+<p class="meta">Wellness Saheli · Effective {{ policy_date }} · Covers the Wellness Saheli app and its server</p>
+
+<p>Wellness Saheli is a period-tracking and women's-health education app. This page explains what
+the app stores, where it goes and how to delete it. A shorter version is in the app under
+<strong>Settings → Data &amp; Privacy</strong>.</p>
+
+<div class="box"><strong>Not medical advice.</strong> The app gives educational information and
+self-tracking tools. It does not diagnose or treat any condition. Its predictions and screening
+estimates do not replace a doctor.</div>
+
+<h2>1. What you give us</h2>
+<ul>
+  <li><strong>Account details:</strong> your name, email address and password. The password is
+    stored only as a one-way hash, so nobody can read it back.</li>
+  <li><strong>Health information:</strong> period dates, cycle and period length, symptoms, moods,
+    flow, diary entries, and profile details such as age, height, weight, lifestyle and
+    contraception history.</li>
+  <li><strong>Checks:</strong> the values you enter in the PCOS check, the endometriosis check and
+    the contraception checker, and their results.</li>
+  <li><strong>Chats with Saheli AI:</strong> your messages, the replies, and any file you attach.</li>
+</ul>
+<p>You choose what to enter. Some features need certain details to work out a result.</p>
+
+<h2>2. What stays on your phone</h2>
+<p>Reminder settings, your app-lock PIN and your signed-in session stay on your phone. Health data on
+the phone is encrypted, with a key kept in the phone's own secure storage.</p>
+<p>If you speak instead of typing, your phone's speech service turns your voice into text. The app
+receives only the text and keeps no recording.</p>
+
+<h2>3. What is saved on our server</h2>
+<p>When you are signed in and have accepted the data notice in the app, a private copy of your health
+information is saved on our server, so it is still there if you lose or change your phone. This covers
+your profile, period dates, daily logs, diary entries, check results and chat history. It is stored
+encrypted. The server holds the key, because it needs to read your data to send it to your devices.</p>
+<p>The server keeps automatic daily backups. Data you delete leaves the backups as newer ones replace
+them, normally within about a week.</p>
+
+<h2>4. Saheli AI and Groq</h2>
+<p>When you send Saheli a message, our server passes it to <strong>Groq</strong>, the company whose
+AI writes the reply. Groq receives:</p>
+<ul>
+  <li>your message and the current conversation;</li>
+  <li>text read from a PDF, Word or text file you attach. The file itself is not kept on our server.
+    The AI cannot see photos, so it is told only the photo's file name;</li>
+  <li>earlier conversations, only while “AI remembers past conversations” is on;</li>
+  <li>recent diary entries, only while “AI can read my diary” is on.</li>
+</ul>
+<p>If you ask for weekly insights, a summary of your recent logs is sent to Groq to write them. We do
+not add your name or email to these requests. Groq's own terms also apply. Please don't put
+anything in a chat that you would not want processed by an outside AI service.</p>
+
+<h2>5. Companies that help us run the app</h2>
+<ul>
+  <li><strong>PythonAnywhere</strong> hosts the server and its database.</li>
+  <li><strong>Groq</strong> writes Saheli's replies.</li>
+  <li><strong>An email delivery service</strong> (Brevo or Google's Gmail) sends sign-up and
+    password-reset codes to your email address. It receives no health information.</li>
+</ul>
+<p>We do not sell your data or share it with advertisers. The app has no ads and no third-party
+analytics. These companies may process data in countries other than yours.</p>
+
+<h2>6. Why we use your data</h2>
+<ul>
+  <li>To run your account and keep it secure.</li>
+  <li>To show your predictions, diary, checks and reports.</li>
+  <li>To write Saheli's replies when you ask for them.</li>
+  <li>To send you codes by email.</li>
+</ul>
+
+<h2>7. Security</h2>
+<p>Everything sent between the app and the server uses a secure (HTTPS) connection. No system is
+perfectly safe, so use a password you use nowhere else, keep your phone locked, and consider turning on
+the app lock in Settings.</p>
+
+<h2>8. Keeping and deleting your data</h2>
+<p>We keep your data until you delete it. In the app you can:</p>
+<ul>
+  <li>delete single diary entries and chat messages;</li>
+  <li>clear the AI's memory;</li>
+  <li>delete the server copy of your health data and keep your account;</li>
+  <li><a href="{{ url_for('legal.delete_account_help') }}">delete your account and all its data</a>
+    for good.</li>
+</ul>
+<p>Removing the app from your phone deletes the copy on that phone, not the copy on the server.</p>
+
+<h2>9. Children</h2>
+<p>Wellness Saheli is for people aged 13 and over. We do not knowingly collect data from children under
+13. If you believe a child under 13 has an account, tell us and we will delete it.</p>
+
+<h2>10. Changes</h2>
+<p>If this policy changes, the date at the top changes too. If more of your data would be saved on our
+server than you agreed to, the app asks you again first.</p>
+
+<h2>11. Contact</h2>
+{% if contact_email %}
+<p>Questions or privacy requests: <a href="mailto:{{ contact_email }}">{{ contact_email }}</a></p>
+{% else %}
+<p>You can see, change and delete your data in the app under
+<strong>Settings → Data &amp; Privacy</strong>.</p>
+{% endif %}
+{% endblock %}
