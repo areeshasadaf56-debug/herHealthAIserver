@@ -137,6 +137,9 @@ def _init_accounts_table() -> None:
     existed (accounts made before this column existed get one
     backfilled here so they can still sign in and get a token)."""
     conn = sqlite3.connect(DB_PATH)
+    # One worker at a time: two that both find a column missing would both
+    # add it, and the second would crash while starting.
+    conn.execute("BEGIN IMMEDIATE")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS accounts (

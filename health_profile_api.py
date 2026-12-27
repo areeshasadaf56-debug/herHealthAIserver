@@ -190,6 +190,14 @@ def _read_profile(conn, user_id: str) -> str | None:
     return field_crypto.decrypt(row["profile_json"], "profile_json", user_id) if row else None
 
 
+def _profile_version(conn, user_id: str) -> str:
+    """Changes with every save; "" when nothing is stored."""
+    row = conn.execute(
+        "SELECT updated_at FROM health_profiles WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    return row["updated_at"] if row else ""
+
+
 def _write_profile(conn, user_id: str, profile_json: str, updated_at: str) -> None:
     # Raises if the stored copy can't be decrypted: with a wrong or missing
     # key, saving must not replace data the right key could still open.
@@ -221,14 +229,16 @@ def get_profile(user_id):
 
     conn = _get_connection()
     try:
+        conn.execute("BEGIN")  # both reads see the same saved copy
         profile_json = _read_profile(conn, user_id)
+        version = _profile_version(conn, user_id)
     finally:
         conn.close()
 
     if profile_json is None:
         return jsonify({"detail": "No profile found for this user_id"}), 404
 
-    return jsonify(json.loads(profile_json))
+    return jsonify({**json.loads(profile_json), "server_version": version})
 
 
 @health_profile_bp.route("/profile/<user_id>", methods=["PUT"])
@@ -241,6 +251,13 @@ def save_profile(user_id):
     -- partial-update logic lives client-side in
     HealthProfileService.updateProfile(). Requires the caller's
     session to belong to this same user_id.
+
+    So that two phones can't overwrite each other, the app also sends
+    `base_version`: the `server_version` its copy already includes ("" for
+    none). If another phone has saved since, nothing is stored and the
+    answer is 409 with the current profile; the app combines the two and
+    sends the result. Older versions of the app don't send it and replace
+    the profile as before.
     """
     forbidden = _forbidden_unless_owner(user_id)
     if forbidden:
@@ -256,6 +273,10 @@ def save_profile(user_id):
         return jsonify({
             "detail": f"user_id in body ('{body.get('user_id')}') does not match URL ('{user_id}')"
         }), 422
+
+    base_version = body.pop("base_version", None)
+    if base_version is not None and not isinstance(base_version, str):
+        return jsonify({"detail": "base_version must be text."}), 400
 
     body["user_id"] = user_id
     try:
@@ -273,11 +294,27 @@ def save_profile(user_id):
     conn = _get_connection()
     try:
         with conn:
+            # Lock before comparing, so two phones saving at the same
+            # moment can't both pass.
+            conn.execute("BEGIN IMMEDIATE")
+            current = _profile_version(conn, user_id)
+            if base_version is not None and base_version != current:
+                stored = _read_profile(conn, user_id)
+                return jsonify({
+                    "detail": "Another device saved this profile first.",
+                    "profile": json.loads(stored) if stored else None,
+                    "server_version": current,
+                }), 409
             _write_profile(conn, user_id, profile_json, updated_at)
     finally:
         conn.close()
 
-    return jsonify({"status": "ok", "user_id": user_id, "updated_at": updated_at})
+    return jsonify({
+        "status": "ok",
+        "user_id": user_id,
+        "updated_at": updated_at,
+        "server_version": updated_at,
+    })
 
 
 @health_profile_bp.route("/profile/<user_id>", methods=["DELETE"])
