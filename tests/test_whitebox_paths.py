@@ -8,7 +8,6 @@ import base64
 import io
 import json
 import sqlite3
-from collections import deque
 from types import SimpleNamespace as NS
 
 import pytest
@@ -40,7 +39,7 @@ def test_preflight(client, path):
 
 @pytest.mark.parametrize("name,password,status", [
     ("n" * 100, "secret123", 200), ("n" * 101, "secret123", 422),
-    ("n", "12345", 422), ("n", "123456", 200),
+    ("n", "1234567", 422), ("n", "12345678", 200),
     ("n", "p" * 200, 200), ("n", "p" * 201, 422),
 ])
 def test_signup_limits(client, name, password, status):
@@ -54,7 +53,7 @@ def test_email_length_limit(length, valid):
 
 
 @pytest.mark.parametrize("new_password,status", [
-    ("", 422), ("12345", 422), ("123456", 200), ("p" * 200, 200), ("p" * 201, 422),
+    ("", 422), ("1234567", 422), ("12345678", 200), ("p" * 200, 200), ("p" * 201, 422),
 ])
 def test_reset_password_limits(client, make_user, new_password, status):
     email = make_user()["email"]
@@ -173,14 +172,17 @@ def test_rate_limit_window(monkeypatch):
 
 
 def test_old_rate_limit_entries_are_dropped(monkeypatch):
-    now = 10_000.0
-    monkeypatch.setattr(auth_utils.time, "time", lambda: now)
-    monkeypatch.setattr(auth_utils, "_MAX_TRACKED_KEYS", 2)
-    auth_utils._attempts.update(
-        old=deque([now - 3601]), empty=deque(), recent=deque([now - 3599])
-    )
+    clock = NS(now=10_000.0)
+    monkeypatch.setattr(auth_utils.time, "time", lambda: clock.now)
+    for key, age in (("old", 3601), ("recent", 3599)):
+        clock.now = 10_000.0 - age
+        auth_utils.check_rate_limit(key, 5, 60)
+    clock.now = 10_000.0
     auth_utils.check_rate_limit("new", 5, 60)
-    assert set(auth_utils._attempts) == {"recent", "new"}
+    conn = auth_utils._get_connection()
+    left = {r["key_hash"] for r in conn.execute("SELECT key_hash FROM rate_limits")}
+    conn.close()
+    assert left == {auth_utils._hash_token("recent"), auth_utils._hash_token("new")}
 
 
 @pytest.mark.parametrize("path,body,limit", [

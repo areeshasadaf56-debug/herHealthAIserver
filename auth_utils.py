@@ -16,12 +16,9 @@ just as secure. This table lives in the same accounts.db file that
 main_flask.py's `accounts` table uses, so a session's account_user_id
 can be looked up in the same place it was issued.
 
-SECURITY NOTE for your viva: rate limiting below is a small in-memory
-sliding-window counter. It resets if the server restarts and doesn't
-share state across multiple worker processes -- both fine for a
-single-process PythonAnywhere deployment, but call this out as a
-known limitation if you ever move to multiple workers/instances (the
-real fix there is Redis-backed rate limiting).
+SECURITY NOTE for your viva: rate limiting below is a sliding-window
+counter kept in the same accounts.db, so restarting the server doesn't
+hand out fresh guesses and several worker processes share one count.
 """
 
 import hashlib
@@ -29,7 +26,6 @@ import os
 import secrets
 import sqlite3
 import time
-from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
@@ -62,6 +58,12 @@ def _init_sessions_table():
     conn.execute(
         "CREATE INDEX IF NOT EXISTS sessions_account_user_id ON sessions (account_user_id)"
     )
+    # One row per counted attempt; see check_rate_limit.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS rate_limits (key_hash TEXT NOT NULL, at REAL NOT NULL)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS rate_limits_key ON rate_limits (key_hash, at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS rate_limits_at ON rate_limits (at)")
     conn.commit()
     conn.close()
 
@@ -195,7 +197,7 @@ def require_auth(f):
 
 
 # ---------------------------------------------------------------
-# Rate limiting -- simple in-memory sliding window per key
+# Rate limiting -- sliding window per key
 # ---------------------------------------------------------------
 
 class RateLimitError(Exception):
@@ -203,28 +205,34 @@ class RateLimitError(Exception):
         self.detail = detail
 
 
-_attempts: dict[str, deque] = defaultdict(deque)
-_MAX_TRACKED_KEYS = 50_000
 _LONGEST_WINDOW_SECONDS = 3600
 
 
-def _prune_attempts(now: float) -> None:
-    """Drops keys with no recent attempts, so a flood of made-up emails
-    or IPs can't grow this dict until the server runs out of memory."""
-    for key in [k for k, dq in _attempts.items() if not dq or now - dq[-1] > _LONGEST_WINDOW_SECONDS]:
-        del _attempts[key]
-
-
 def check_rate_limit(key: str, max_attempts: int, window_seconds: int) -> None:
+    """Counts one attempt for [key]; raises RateLimitError when there have
+    already been max_attempts in the last window_seconds."""
     now = time.time()
-    if len(_attempts) > _MAX_TRACKED_KEYS:
-        _prune_attempts(now)
-    dq = _attempts[key]
-    while dq and now - dq[0] > window_seconds:
-        dq.popleft()
-    if len(dq) >= max_attempts:
+    # Keys contain emails and IP addresses, so only a hash is stored.
+    key_hash = _hash_token(key)
+    conn = _get_connection()
+    try:
+        with conn:
+            # Lock before counting, so attempts sent at the same moment
+            # can't all see the same low count.
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM rate_limits WHERE at < ?", (now - _LONGEST_WINDOW_SECONDS,)
+            )
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM rate_limits WHERE key_hash = ? AND at >= ?",
+                (key_hash, now - window_seconds),
+            ).fetchone()
+            if count < max_attempts:
+                conn.execute("INSERT INTO rate_limits VALUES (?, ?)", (key_hash, now))
+    finally:
+        conn.close()
+    if count >= max_attempts:
         raise RateLimitError("Too many attempts. Please wait a few minutes and try again.")
-    dq.append(now)
 
 
 def client_ip() -> str:
@@ -250,4 +258,9 @@ def client_ip() -> str:
 
 
 def clear_rate_limit(key: str) -> None:
-    _attempts.pop(key, None)
+    conn = _get_connection()
+    try:
+        with conn:
+            conn.execute("DELETE FROM rate_limits WHERE key_hash = ?", (_hash_token(key),))
+    finally:
+        conn.close()

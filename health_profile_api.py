@@ -310,7 +310,7 @@ def delete_profile_for_user(user_id: str) -> None:
         conn.close()
 
 
-# ---- Period dates (/cycle) ----------------------------------------------
+# ---- Period dates and daily logs (/cycle) -------------------------------
 #
 # Kept apart from the profile document on purpose. The profile is replaced
 # whole on every save, so two phones could overwrite each other's period
@@ -322,12 +322,23 @@ def delete_profile_for_user(user_id: str) -> None:
 #
 #   {"starts": {"2026-12-01": {"on": true, "at": 1796083200000}, ...},
 #    "cycle_length":  {"value": 28, "at": 1796083200000} or null,
-#    "period_length": {"value": 5,  "at": 1796083200000} or null}
+#    "period_length": {"value": 5,  "at": 1796083200000} or null,
+#    "logs": {"2026-12-01": {"mood": {"value": "Happy", "at": ...},
+#                            "symptoms": {"value": ["Cramps"], "at": ...},
+#                            "flow": {"value": null, "at": ...}}, ...}}
+#
+# In "logs" each part of a day has its own time, and null means she cleared
+# it. The phone sends only the days that changed; the reply has all of them.
+# Older versions of the app send no "logs", which leaves the stored ones alone.
 
 MAX_CYCLE_STARTS = 1000  # removed dates included; decades of periods
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Same limits as the app's Cycle Data screen.
 _CYCLE_SETTINGS = {"cycle_length": (21, 45), "period_length": (2, 10)}
+MAX_LOG_DAYS = 5000  # over 13 years of daily entries
+_LOG_FIELDS = ("mood", "symptoms", "flow")
+_MAX_LOG_TEXT = 60
+_MAX_SYMPTOMS = 50
 
 
 class _BadCycleData(ValueError):
@@ -353,10 +364,48 @@ def _storable_date(text: str) -> bool:
     return date(1950, 1, 1) <= day <= latest
 
 
+def _storable_log_value(field: str, value) -> bool:
+    def short_text(v):
+        return isinstance(v, str) and 0 < len(v) <= _MAX_LOG_TEXT
+
+    if value is None:
+        return True
+    if field == "symptoms":
+        return (
+            isinstance(value, list)
+            and 0 < len(value) <= _MAX_SYMPTOMS
+            and all(short_text(v) for v in value)
+        )
+    return short_text(value)
+
+
+def _clean_logs(raw_logs, now_ms: int) -> dict:
+    if not isinstance(raw_logs, dict):
+        raise _BadCycleData("logs must be a JSON object.")
+    logs = {}
+    for day, fields in raw_logs.items():
+        if not isinstance(fields, dict):
+            raise _BadCycleData("Each day in logs must be a JSON object.")
+        clean = {}
+        for field in _LOG_FIELDS:
+            entry = fields.get(field)
+            if entry is None:
+                continue
+            if not isinstance(entry, dict):
+                raise _BadCycleData(f"{field} must be a JSON object.")
+            at = _clean_at(entry.get("at"), now_ms)
+            value = entry.get("value")
+            if _storable_log_value(field, value):
+                clean[field] = {"value": value, "at": at}
+        if clean and _storable_date(day):
+            logs[day] = clean
+    return logs
+
+
 def _clean_cycle(body) -> dict:
     """Validates a phone's copy. Raises _BadCycleData if it is malformed.
-    A date that can't be a period start (impossible, or in the future) is
-    left out, so one such date doesn't stop the rest from being saved."""
+    A date that can't be stored (impossible, or in the future) or a log that
+    is too long is left out, so it doesn't stop the rest from being saved."""
     if not isinstance(body, dict):
         raise _BadCycleData("Cycle data must be a JSON object.")
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -372,7 +421,7 @@ def _clean_cycle(body) -> dict:
         if _storable_date(day):
             starts[day] = {"on": entry["on"], "at": at}
 
-    clean = {"starts": starts}
+    clean = {"starts": starts, "logs": _clean_logs(body.get("logs", {}), now_ms)}
     for name, (low, high) in _CYCLE_SETTINGS.items():
         entry = body.get(name)
         if entry is None:
@@ -397,6 +446,13 @@ def _merge_cycle(stored: dict, incoming: dict) -> dict:
         merged["starts"][day] = _newer(merged["starts"].get(day), entry)
     for name in _CYCLE_SETTINGS:
         merged[name] = _newer(stored.get(name), incoming[name])
+    # Rows saved before daily logs were synced have no "logs".
+    merged["logs"] = dict(stored.get("logs", {}))
+    for day, fields in incoming["logs"].items():
+        have = dict(merged["logs"].get(day, {}))
+        for field, entry in fields.items():
+            have[field] = _newer(have.get(field), entry)
+        merged["logs"][day] = have
     return merged
 
 
@@ -428,7 +484,7 @@ def _write_cycle(conn, user_id: str, cycle: dict) -> None:
 @health_profile_bp.route("/cycle", methods=["GET"])
 @require_auth
 def get_cycle():
-    """Returns the signed-in account's period dates, or 404 if none are
+    """Returns the signed-in account's period dates and daily logs, or 404 if none are
     stored. The account always comes from the session token."""
     conn = _get_connection()
     try:
@@ -443,7 +499,7 @@ def get_cycle():
 @health_profile_bp.route("/cycle", methods=["PUT"])
 @require_auth
 def save_cycle():
-    """Combines the phone's period dates with the stored ones and returns
+    """Combines the phone's dates and logs with the stored ones and returns
     the result, which the phone then shows."""
     try:
         incoming = _clean_cycle(request.get_json(force=True, silent=True))
@@ -461,6 +517,8 @@ def save_cycle():
             merged = _merge_cycle(stored, incoming) if stored else incoming
             if len(merged["starts"]) > MAX_CYCLE_STARTS:
                 return jsonify({"detail": "Too many period dates."}), 413
+            if len(merged["logs"]) > MAX_LOG_DAYS:
+                return jsonify({"detail": "Too many daily logs."}), 413
             _write_cycle(conn, user_id, merged)
     finally:
         conn.close()
